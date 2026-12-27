@@ -8,8 +8,8 @@ SDK="$TOOLS/android-sdk"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
-VER="${1:-1.0.2}"
-VC="${2:-3}"
+VER="${1:-1.0.3}"
+VC="${2:-4}"
 
 
 # fetch dependency binaries from Maven Central if missing
@@ -25,6 +25,15 @@ for j in core databind annotations; do
 done
 fetch commons-io-2.5.jar "$M/commons-io/commons-io/2.5/commons-io-2.5.jar"
 fetch commons-compress-1.12.jar "$M/org/apache/commons/commons-compress/1.12/commons-compress-1.12.jar"
+
+# bundled engine: pinned yt-dlp release (public content, no login)
+YTDLP_VER=2026.12.12
+YTDLP_SHA=64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf
+if [ ! -f app/res/raw/ytdlp ] || [ "$(sha256sum app/res/raw/ytdlp | cut -d' ' -f1)" != "$YTDLP_SHA" ]; then
+  mkdir -p app/res/raw
+  curl -fsSL -o app/res/raw/ytdlp "https://github.com/yt-dlp/yt-dlp/releases/download/$YTDLP_VER/yt-dlp"
+  [ "$(sha256sum app/res/raw/ytdlp | cut -d' ' -f1)" = "$YTDLP_SHA" ] || { echo "yt-dlp hash mismatch"; exit 1; }
+fi
 
 rm -rf build && mkdir -p build/classes build/dex build/gen dist build/aar
 for a in library ffmpeg common; do unzip -oq deps/$a-0.18.1.aar -d build/aar/$a; done
