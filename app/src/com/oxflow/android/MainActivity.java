@@ -47,8 +47,7 @@ public class MainActivity extends Activity {
         sp = getSharedPreferences("oxflow", MODE_PRIVATE);
         dark = sp.getBoolean("dark", (getResources().getConfiguration().uiMode & 0x30) == 0x20);
         en = sp.getBoolean("en", false);
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
-        buildUi();
+        try { buildUi(); } catch (Throwable e) { showFatal(e); return; }
         initEngine();
         handleShare(getIntent());
     }
@@ -181,10 +180,10 @@ public class MainActivity extends Activity {
         upd.setOnClickListener(v -> pool.execute(() -> {
             try { YoutubeDL.getInstance().updateYoutubeDL(this, YoutubeDL.UpdateChannel._STABLE);
                   ui(() -> status.setText(t("引擎已是最新", "Engine up to date"))); }
-            catch (Exception e) { ui(() -> status.setText(t("更新失败，继续用内置引擎", "Update failed, using built-in engine"))); }
+            catch (Throwable e) { ui(() -> status.setText(t("更新失败，继续用内置引擎", "Update failed, using built-in engine"))); }
         }));
         root.addView(upd, lp(-1, dp(52), 10));
-        root.addView(tv("OxFlow Android v1.0.0", 12, sub, false), lp(-1, -2, 16));
+        root.addView(tv("OxFlow Android v1.0.1", 12, sub, false), lp(-1, -2, 16));
         setContentView(sv);
     }
     String saveLabel() {
@@ -210,6 +209,23 @@ public class MainActivity extends Activity {
     }
     void buildUiKeep() { String u = urlBox.getText().toString(); buildUi(); urlBox.setText(u); }
     void ui(Runnable r) { runOnUiThread(r); }
+    void askNotify() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+        } catch (Throwable ignored) {}
+    }
+    void showFatal(Throwable e) {
+        try {
+            TextView v = new TextView(this);
+            v.setText(t("OxFlow 启动遇到问题，请重试；仍不行请把这行字截图发回：\n",
+                        "OxFlow hit a startup problem. Please retry; if it persists, screenshot this:\n")
+                    + e.getClass().getSimpleName() + ": " + e.getMessage());
+            v.setTextSize(16); v.setPadding(dp(24), dp(24), dp(24), dp(24));
+            setContentView(v);
+        } catch (Throwable ignored) {}
+    }
 
     void initEngine() {
         pool.execute(() -> {
@@ -218,8 +234,17 @@ public class MainActivity extends Activity {
                 FFmpeg.getInstance().init(this);
                 engineReady = true;
                 ui(() -> status.setText(t("引擎就绪", "Engine ready")));
-            } catch (Exception e) {
-                ui(() -> status.setText(t("引擎初始化失败：", "Engine init failed: ") + e.getMessage()));
+            } catch (Throwable e) {
+                engineReady = false;
+                ui(() -> {
+                    status.setText(t("引擎初始化失败，点下面重试", "Engine init failed — tap retry below"));
+                    titleView.setText(t("引擎没准备好", "Engine not ready"));
+                    metaView.setText(e.getClass().getSimpleName() + ": " + e.getMessage());
+                    formatsBox.removeAllViews();
+                    Button r = btn(t("重试准备引擎", "Retry engine setup"), true);
+                    r.setOnClickListener(v -> { status.setText(t("正在准备下载引擎…", "Preparing engine…")); initEngine(); });
+                    formatsBox.addView(r, lp(-1, dp(52), 6));
+                });
             }
         });
     }
@@ -242,7 +267,7 @@ public class MainActivity extends Activity {
                 VideoInfo vi = YoutubeDL.getInstance().getInfo(req);
                 info = vi;
                 ui(() -> showInfo(vi));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 ui(() -> {
                     parseBtn.setEnabled(true);
                     titleView.setText(t("解析失败", "Parse failed"));
@@ -325,7 +350,7 @@ public class MainActivity extends Activity {
                 c.setConnectTimeout(10000); c.setReadTimeout(10000);
                 Bitmap bmp = BitmapFactory.decodeStream(c.getInputStream());
                 if (bmp != null) ui(() -> cover.setImageBitmap(bmp));
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
         });
     }
     static String fmtDur(int s) { return s >= 3600 ? (s/3600) + ":" + String.format("%02d:%02d", s%3600/60, s%60)
@@ -341,12 +366,14 @@ public class MainActivity extends Activity {
         d.mkdirs(); return d;
     }
     void startDownload(String title, String format, boolean audio, String label) {
+        askNotify();
         Task tk = new Task(); tk.id = ++taskSeq; tk.title = title; tk.url = currentUrl;
         tk.format = format; tk.audio = audio; tk.label = label;
         tasks.add(0, tk); addTaskRow(tk); runTask(tk);
         status.setText(t("已加入下载队列", "Added to queue"));
     }
     void startDirect(String url) {
+        askNotify();
         Task tk = new Task(); tk.id = ++taskSeq; tk.title = url.substring(url.lastIndexOf('/') + 1);
         tk.url = url; tk.format = "direct"; tk.label = t("直链", "Direct");
         tasks.add(0, tk); addTaskRow(tk); runTask(tk);
@@ -440,7 +467,7 @@ public class MainActivity extends Activity {
             } catch (YoutubeDL.CanceledException e) {
                 if (!"paused".equals(tk.state)) tk.state = "paused";
                 refreshRow(tk);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 if ("paused".equals(tk.state)) { refreshRow(tk); return; }
                 tk.state = "failed"; tk.msg = friendly(e.getMessage()); refreshRow(tk);
             }
