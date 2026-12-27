@@ -1,6 +1,6 @@
 # OxFlow Android
 
-OxFlow 安卓版开源发布。手机上下载视频和声音，纯净、无广告、无统计，装上就能用。
+OxFlow 安卓版开源发布。手机上下载视频和声音，装上就能用。
 
 **下载**：[最新版 APK](https://github.com/rejre/OxFlow-Android/releases/latest)
 
@@ -12,7 +12,6 @@ OxFlow 安卓版开源发布。手机上下载视频和声音，纯净、无广�
 - 暂停、断点续传、完成通知、历史记录
 - 保存到相册或下载目录可选
 - 深浅主题、中英切换
-- 需登录才能看的内容，可导入 cookies.txt（只存本机，不收集密码）
 - 直链文件可直接下载；引擎可一键更新
 
 权限只有网络和通知。arm64 机型（Pixel 等主流手机），Android 8+。
@@ -26,7 +25,7 @@ OxFlow 安卓版开源发布。手机上下载视频和声音，纯净、无广�
 ## 构建
 
 ```bash
-bash build.sh 1.0.2 3
+bash build.sh 1.0.3 4
 ```
 
 无 Gradle，aapt2 + javac + d8 + apksigner；依赖构建时自动拉取。签名用你自己的 keystore（首次构建自动生成，勿提交进仓）。
