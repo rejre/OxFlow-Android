@@ -7,7 +7,7 @@ import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
-import android.text.TextUtils;
+import android.text.*;
 import android.view.*;
 import android.widget.*;
 import com.yausername.youtubedl_android.*;
@@ -18,37 +18,47 @@ import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
 
+/**
+ * OxFlow Android v1.0.3 — minimal, Seal-inspired restraint (layout idea only).
+ * Home: title + one link box + parse button. Queue on home, history/settings
+ * behind top icons. No cover image, no promo copy, no login flow: public
+ * content downloads directly; failures show one readable line.
+ */
 public class MainActivity extends Activity {
-    // OxFlow blue-gray glass palette (Mac v2.3.5)
     boolean dark, en;
-    int bg, card, ink, sub, accent = 0xFF2E5E8C, deep = 0xFF1D4066, line;
-    int glass, glassStroke, chipBg, orange = 0xFFE86A17;
-    View[] pages = new View[4]; TextView[] tabBtns = new TextView[4];
-    View statusDot; int curTab = 0; LinearLayout previewCard;
+    int bg, card, ink, sub, line, accent, onAccent = 0xFFFFFFFF, danger;
     SharedPreferences sp;
-    EditText urlBox; TextView status, titleView, metaView;
-    ImageView cover; LinearLayout formatsBox, queueBox, historyBox, root;
+    EditText urlBox;
+    TextView status, titleView, metaView, clearBtn;
+    ProgressBar spinner;
     Button parseBtn;
+    LinearLayout resultBox, formatsBox, queueBox, queueHead, historyBox;
+    View homePage, historyPage, settingsPage;
     VideoInfo info; String currentUrl = "";
     ExecutorService pool = Executors.newFixedThreadPool(3);
-    volatile boolean engineReady = false;
+    volatile int engineState = 0; // 0 preparing, 1 ready, 2 failed
+    volatile boolean parsing = false;
     List<Task> tasks = Collections.synchronizedList(new ArrayList<Task>());
     int taskSeq = 0;
 
     static class Task {
         int id; String title, url, format, label; boolean audio;
-        volatile float pct = -1; volatile long eta = -1; volatile String state = "queued", msg = "";
-        volatile long lastBytes = 0, lastTime = 0; volatile String speed = "";
-        View row; TextView rowTitle, rowMeta; ProgressBar bar; Button btn;
+        volatile float pct = -1; volatile long eta = -1;
+        volatile String state = "queued", msg = "", speed = "";
+        TextView rowMeta; ProgressBar bar; Button btn; Uri savedUri;
     }
 
     String t(String zh, String e) { return en ? e : zh; }
     int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    void ui(Runnable r) { runOnUiThread(r); }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         sp = getSharedPreferences("oxflow", MODE_PRIVATE);
-        dark = sp.getBoolean("dark", (getResources().getConfiguration().uiMode & 0x30) == 0x20);
+        // v1.0.3: login-cookie import removed; drop any previously imported file.
+        try { new File(getFilesDir(), "cookies.txt").delete(); } catch (Throwable ignored) {}
+        int mode = sp.getInt("themeMode", sp.contains("dark") ? (sp.getBoolean("dark", false) ? 2 : 1) : 0);
+        dark = mode == 2 || (mode == 0 && (getResources().getConfiguration().uiMode & 0x30) == 0x20);
         en = sp.getBoolean("en", false);
         try { buildUi(); } catch (Throwable e) { showFatal(e); return; }
         initEngine();
@@ -58,7 +68,7 @@ public class MainActivity extends Activity {
     void handleShare(Intent i) {
         if (i != null && Intent.ACTION_SEND.equals(i.getAction())) {
             String s = i.getStringExtra(Intent.EXTRA_TEXT);
-            if (s != null) { urlBox.setText(extractUrl(s)); parse(); }
+            if (s != null && urlBox != null) { urlBox.setText(extractUrl(s)); parse(); }
         }
     }
     static String extractUrl(String s) {
@@ -66,26 +76,35 @@ public class MainActivity extends Activity {
         return s.trim();
     }
 
+    // ---------- palette / drawables (press feedback on everything) ----------
     void palette() {
-        if (dark) { bg = 0xFF0B1220; card = 0xFF1B2530; ink = 0xFFF2F5F8; sub = 0xFFB9C9D8; line = 0xFF2C3A47;
-            glass = 0x1FFFFFFF; glassStroke = 0x33FFFFFF; chipBg = 0x26FFFFFF; }
-        else { bg = 0xFFE8EFF6; card = 0xFFFFFFFF; ink = 0xFF12202E; sub = 0xFF40566B; line = 0xFFC9D6E2;
-            glass = 0xD9FFFFFF; glassStroke = 0xFFFFFFFF; chipBg = 0x1A2E5E8C; }
+        if (dark) { bg = 0xFF10151C; card = 0xFF1A212C; ink = 0xFFF2F5F8; sub = 0xFFA9BAC9;
+            line = 0xFF2C3745; accent = 0xFF3E7CB1; danger = 0xFFFF8A7A; }
+        else { bg = 0xFFF7F8FA; card = 0xFFFFFFFF; ink = 0xFF141C26; sub = 0xFF55677A;
+            line = 0xFFD6DEE7; accent = 0xFF2E5E8C; danger = 0xFFC0392B; }
     }
-    GradientDrawable glassCard(int r) {
-        GradientDrawable g = new GradientDrawable(); g.setColor(glass);
-        g.setCornerRadius(dp(r)); g.setStroke(dp(1), glassStroke); return g;
-    }
-    GradientDrawable primaryBg(int r) {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-            new int[]{deep, accent}); g.setCornerRadius(dp(r)); return g;
-    }
-    void setStatus(String msg, int dotColor) {
-        if (status != null) status.setText(msg);
-        if (statusDot != null) statusDot.setBackground(round(dotColor, 999));
+    static int shade(int c, float f) {
+        return Color.rgb((int) (Color.red(c) * f), (int) (Color.green(c) * f), (int) (Color.blue(c) * f));
     }
     GradientDrawable round(int color, int r) {
         GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(dp(r)); return g;
+    }
+    /** Background with visible pressed + disabled states. */
+    StateListDrawable pressBg(int color, int r) {
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_pressed}, round(shade(color, dark ? 1.35f : 0.82f), r));
+        s.addState(new int[]{-android.R.attr.state_enabled}, round(dark ? 0xFF333D4A : 0xFFC7D2DE, r));
+        s.addState(new int[]{}, round(color, r));
+        return s;
+    }
+    StateListDrawable outlineBg(int r) {
+        StateListDrawable s = new StateListDrawable();
+        GradientDrawable pressed = round(dark ? 0xFF232D3A : 0xFFE7EDF4, r);
+        pressed.setStroke(dp(1), accent);
+        GradientDrawable normal = round(card, r); normal.setStroke(dp(1), line);
+        s.addState(new int[]{android.R.attr.state_pressed}, pressed);
+        s.addState(new int[]{}, normal);
+        return s;
     }
     TextView tv(String s, int size, int color, boolean bold) {
         TextView v = new TextView(this); v.setText(s); v.setTextSize(size); v.setTextColor(color);
@@ -94,273 +113,302 @@ public class MainActivity extends Activity {
     Button btn(String s, boolean primary) {
         Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextSize(15);
         if (primary) b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setTextColor(primary ? Color.WHITE : ink);
-        b.setBackground(primary ? primaryBg(14) : glassCard(14));
+        b.setTextColor(primary ? onAccent : ink);
+        b.setBackground(primary ? pressBg(accent, 14) : outlineBg(14));
         b.setStateListAnimator(null); b.setElevation(0);
-        b.setMinHeight(dp(48)); b.setPadding(dp(12), 0, dp(12), 0); return b;
+        b.setMinHeight(dp(48)); b.setPadding(dp(12), 0, dp(12), 0);
+        return b;
     }
-    TextView capsule(String s, boolean filled) {
-        TextView v = tv(s, 13, filled ? Color.WHITE : ink, filled);
-        v.setGravity(Gravity.CENTER); v.setPadding(dp(14), dp(9), dp(14), dp(9));
-        v.setBackground(filled ? primaryBg(999) : round(chipBg, 999));
-        v.setMinHeight(dp(40)); return v;
+    TextView iconBtn(String glyph) {
+        TextView v = tv(glyph, 20, ink, false);
+        v.setGravity(Gravity.CENTER); v.setClickable(true); v.setFocusable(true);
+        v.setBackground(pressBg(dark ? 0xFF1A212C : 0xFFEDF1F6, 999));
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        return v;
     }
     LinearLayout.LayoutParams lp(int w, int h, int mt) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h); p.topMargin = dp(mt); return p;
     }
 
+    // ---------- UI ----------
     void buildUi() {
         palette();
         FrameLayout frame = new FrameLayout(this);
-        GradientDrawable bgGrad = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            dark ? new int[]{0xFF0B1220, 0xFF16283A, 0xFF0E1A2A}
-                 : new int[]{0xFFD7E6F2, 0xFFF2F6FA, 0xFFE3EDF6});
-        frame.setBackground(bgGrad);
+        frame.setBackgroundColor(bg);
+        homePage = buildHome(); historyPage = buildHistory(); settingsPage = buildSettings();
+        frame.addView(homePage, new FrameLayout.LayoutParams(-1, -1));
+        frame.addView(historyPage, new FrameLayout.LayoutParams(-1, -1));
+        frame.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
+        historyPage.setVisibility(View.GONE); settingsPage.setVisibility(View.GONE);
+        setContentView(frame);
+        if (info != null) showInfo(info);
+        refreshEngineStatus();
+    }
+    void rebuild() {
+        String u = urlBox == null ? "" : urlBox.getText().toString();
+        int page = settingsPage != null && settingsPage.getVisibility() == View.VISIBLE ? 2
+                 : historyPage != null && historyPage.getVisibility() == View.VISIBLE ? 1 : 0;
+        buildUi(); urlBox.setText(u);
+        if (page == 1) showPage(historyPage); else if (page == 2) showPage(settingsPage);
+    }
+    void showPage(View p) {
+        homePage.setVisibility(p == homePage ? View.VISIBLE : View.GONE);
+        historyPage.setVisibility(p == historyPage ? View.VISIBLE : View.GONE);
+        settingsPage.setVisibility(p == settingsPage ? View.VISIBLE : View.GONE);
+    }
+
+    View buildHome() {
         LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
-        frame.addView(shell, new FrameLayout.LayoutParams(-1, -1));
+        // top icons: history / settings
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(16), dp(14), dp(16), dp(4));
+        top.addView(new View(this), new LinearLayout.LayoutParams(0, dp(44), 1));
+        TextView hist = iconBtn("↺"); hist.setContentDescription(t("历史", "History"));
+        hist.setOnClickListener(v -> { renderHistory(); showPage(historyPage); });
+        top.addView(hist);
+        TextView gear = iconBtn("⚙"); gear.setContentDescription(t("设置", "Settings"));
+        LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(dp(44), dp(44)); gp.leftMargin = dp(10);
+        gear.setLayoutParams(gp);
+        gear.setOnClickListener(v -> showPage(settingsPage));
+        top.addView(gear);
+        shell.addView(top);
 
-        // header
-        LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(dp(18), dp(16), dp(18), dp(6));
-        FrameLayout tile = new FrameLayout(this); tile.setBackground(round(Color.WHITE, 14));
-        ImageView bull = new ImageView(this); bull.setImageResource(R.mipmap.ic_launcher);
-        bull.setScaleType(ImageView.ScaleType.FIT_CENTER); bull.setPadding(dp(3), dp(3), dp(3), dp(3));
-        tile.addView(bull, new FrameLayout.LayoutParams(-1, -1));
-        head.addView(tile, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        LinearLayout ht = new LinearLayout(this); ht.setOrientation(LinearLayout.VERTICAL);
-        ht.setPadding(dp(12), 0, 0, 0);
-        ht.addView(tv("OxFlow", 24, ink, true));
-        ht.addView(tv(t("纯净 · 无广告 · 装上就能用", "Clean · No ads · Ready to use"), 13, sub, false));
-        head.addView(ht, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView theme = capsule(dark ? "☀" : "☾", false);
-        theme.setOnClickListener(v -> { dark = !dark; sp.edit().putBoolean("dark", dark).apply(); buildUiKeep(); });
-        head.addView(theme, new LinearLayout.LayoutParams(dp(44), dp(40)));
-        TextView lang = capsule(en ? "中文" : "EN", false);
-        lang.setOnClickListener(v -> { en = !en; sp.edit().putBoolean("en", en).apply(); buildUiKeep(); });
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(dp(56), dp(40)); llp.leftMargin = dp(8);
-        head.addView(lang, llp);
-        shell.addView(head);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(22), dp(28), dp(22), dp(20));
+        sv.addView(col);
+        shell.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        // engine status
-        LinearLayout stRow = new LinearLayout(this); stRow.setGravity(Gravity.CENTER_VERTICAL);
-        stRow.setPadding(dp(20), dp(2), dp(18), dp(4));
-        statusDot = new View(this);
-        statusDot.setBackground(round(engineReady ? 0xFF1FA855 : 0xFFF0A020, 999));
-        stRow.addView(statusDot, new LinearLayout.LayoutParams(dp(9), dp(9)));
-        status = tv(engineReady ? t("引擎就绪", "Engine ready")
-                                : t("正在准备下载引擎…", "Preparing engine…"), 13, sub, false);
-        LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(0, -2, 1); stp.leftMargin = dp(8);
-        stRow.addView(status, stp);
-        shell.addView(stRow);
+        col.addView(tv("OxFlow", 38, ink, true));
 
-        // pages
-        FrameLayout pageHost = new FrameLayout(this);
-        shell.addView(pageHost, new LinearLayout.LayoutParams(-1, 0, 1));
-        String[] tabNames = {t("下载", "Download"), t("队列", "Queue"), t("历史", "History"), t("设置", "Settings")};
-        String[] tabIcons = {"⬇", "≡", "↺", "⚙"};
-
-        // ---- page 0: download ----
-        ScrollView sv0 = new ScrollView(this);
-        LinearLayout p0 = pageCol(); sv0.addView(p0);
-        // input card
-        LinearLayout inCard = new LinearLayout(this); inCard.setOrientation(LinearLayout.VERTICAL);
-        inCard.setBackground(glassCard(20)); inCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-        LinearLayout urlRow = new LinearLayout(this); urlRow.setGravity(Gravity.CENTER_VERTICAL);
-        urlRow.addView(tv("🔗", 16, sub, false));
+        // link box: input + clear + paste inside
+        LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setBackground(outlineBg(14)); box.setPadding(dp(16), dp(4), dp(8), dp(4));
         urlBox = new EditText(this);
-        urlBox.setHint(t("粘贴视频链接", "Paste a video link"));
+        urlBox.setHint(t("视频链接", "Video link"));
         urlBox.setTextColor(ink); urlBox.setHintTextColor(sub); urlBox.setTextSize(16);
         urlBox.setBackground(null); urlBox.setSingleLine(true);
-        urlBox.setPadding(dp(10), dp(10), dp(6), dp(10)); urlBox.setMinHeight(dp(48));
-        urlRow.addView(urlBox, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView clear = capsule("✕", false);
-        clear.setOnClickListener(v -> urlBox.setText(""));
-        urlRow.addView(clear, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        TextView paste = capsule(t("粘贴", "Paste"), false);
+        urlBox.setMinHeight(dp(52)); urlBox.setPadding(0, dp(12), dp(6), dp(12));
+        urlBox.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        urlBox.setOnEditorActionListener((v, a, e) -> { parse(); return true; });
+        box.addView(urlBox, new LinearLayout.LayoutParams(0, -2, 1));
+        clearBtn = tv("✕", 15, sub, false); clearBtn.setGravity(Gravity.CENTER);
+        clearBtn.setClickable(true); clearBtn.setBackground(pressBg(dark ? 0xFF232D3A : 0xFFEDF1F6, 999));
+        clearBtn.setVisibility(View.GONE);
+        clearBtn.setOnClickListener(v -> urlBox.setText(""));
+        box.addView(clearBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        urlBox.addTextChangedListener(new TextWatcher() {
+            public void afterTextChanged(Editable s) {
+                clearBtn.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
+            }
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+        });
+        TextView paste = tv(t("粘贴", "Paste"), 14, accent, true);
+        paste.setGravity(Gravity.CENTER); paste.setClickable(true);
+        paste.setBackground(pressBg(dark ? 0xFF1D2C3E : 0xFFE3EDF6, 999));
+        paste.setPadding(dp(16), 0, dp(16), 0);
         paste.setOnClickListener(v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
                 CharSequence s = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
-                if (s != null) urlBox.setText(extractUrl(s.toString()));
-            }
+                if (s != null && s.length() > 0) {
+                    urlBox.setText(extractUrl(s.toString()));
+                    urlBox.setSelection(urlBox.getText().length());
+                    setStatus("", sub);
+                } else setStatus(t("剪贴板是空的", "Clipboard is empty"), danger);
+            } else setStatus(t("剪贴板是空的", "Clipboard is empty"), danger);
         });
-        LinearLayout.LayoutParams pap = new LinearLayout.LayoutParams(dp(64), dp(40)); pap.leftMargin = dp(8);
-        urlRow.addView(paste, pap);
-        inCard.addView(urlRow);
-        // site chips
-        HorizontalScrollView hsv = new HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        LinearLayout chips = new LinearLayout(this);
-        for (String site : new String[]{"YouTube", "X", "Instagram", "TikTok", "Bilibili", "抖音"}) {
-            TextView c = capsule(site, false); c.setTextSize(12);
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, dp(34));
-            cp.rightMargin = dp(8); chips.addView(c, cp);
-        }
-        hsv.addView(chips);
-        inCard.addView(hsv, lp(-1, -2, 10));
-        parseBtn = btn(t("解析链接", "Parse link"), true); parseBtn.setTextSize(17);
-        parseBtn.setOnClickListener(v -> parse());
-        inCard.addView(parseBtn, lp(-1, dp(54), 14));
-        p0.addView(inCard);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-2, dp(40)); pp.leftMargin = dp(6);
+        box.addView(paste, pp);
+        col.addView(box, lp(-1, -2, 26));
 
-        // preview / empty card (compact)
-        previewCard = new LinearLayout(this); previewCard.setOrientation(LinearLayout.VERTICAL);
-        previewCard.setBackground(glassCard(20)); previewCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-        cover = new ImageView(this); cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        cover.setVisibility(View.GONE);
-        previewCard.addView(cover, new LinearLayout.LayoutParams(-1, dp(176)));
-        titleView = tv(t("还没有解析内容", "Nothing parsed yet"), 17, ink, true);
-        previewCard.addView(titleView, lp(-1, -2, 2));
-        metaView = tv(t("粘贴链接点解析，或在其他 App 里分享到 OxFlow。画质与 MP3 解析后在这里选。",
-                        "Paste a link and parse, or share to OxFlow. Quality and MP3 choices appear here."), 13, sub, false);
-        previewCard.addView(metaView, lp(-1, -2, 4));
+        // status line: spinner + one short line, fixed height so nothing jumps
+        LinearLayout stRow = new LinearLayout(this); stRow.setGravity(Gravity.CENTER_VERTICAL);
+        spinner = new ProgressBar(this); spinner.setVisibility(View.GONE);
+        stRow.addView(spinner, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        status = tv("", 13, sub, false);
+        LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(0, -2, 1); stp.leftMargin = dp(8);
+        stRow.addView(status, stp);
+        col.addView(stRow, lp(-1, dp(28), 6));
+
+        // result: title + meta + quality/audio choices (no cover image)
+        resultBox = new LinearLayout(this); resultBox.setOrientation(LinearLayout.VERTICAL);
+        resultBox.setVisibility(View.GONE);
+        titleView = tv("", 17, ink, true); titleView.setMaxLines(3);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        resultBox.addView(titleView);
+        metaView = tv("", 13, sub, false);
+        resultBox.addView(metaView, lp(-1, -2, 4));
         formatsBox = new LinearLayout(this); formatsBox.setOrientation(LinearLayout.VERTICAL);
-        previewCard.addView(formatsBox, lp(-1, -2, 8));
-        p0.addView(previewCard, lp(-1, -2, 14));
+        resultBox.addView(formatsBox, lp(-1, -2, 10));
+        col.addView(resultBox, lp(-1, -2, 8));
 
-        // queue summary on home
-        LinearLayout qHead = new LinearLayout(this); qHead.setGravity(Gravity.CENTER_VERTICAL);
-        qHead.addView(tv(t("下载队列", "Downloads"), 18, ink, true),
-                      new LinearLayout.LayoutParams(0, -2, 1));
-        TextView qAll = capsule(t("全部 ›", "All ›"), false);
-        qAll.setOnClickListener(v -> showTab(1));
-        qHead.addView(qAll, new LinearLayout.LayoutParams(dp(72), dp(40)));
-        p0.addView(qHead, lp(-1, -2, 20));
+        // queue (only when there are tasks)
+        queueHead = new LinearLayout(this);
+        queueHead.addView(tv(t("下载队列", "Downloads"), 16, ink, true));
+        queueHead.setVisibility(tasks.isEmpty() ? View.GONE : View.VISIBLE);
+        col.addView(queueHead, lp(-1, -2, 26));
         queueBox = new LinearLayout(this); queueBox.setOrientation(LinearLayout.VERTICAL);
-        p0.addView(queueBox, lp(-1, -2, 8));
-        if (tasks.isEmpty()) queueBox.addView(emptyRow(t("暂无任务，解析后点画质即可下载", "No tasks yet — parse a link to start")));
+        col.addView(queueBox, lp(-1, -2, 8));
         for (Task tk : tasks) addTaskRow(tk);
-        pages[0] = sv0; pageHost.addView(sv0, new FrameLayout.LayoutParams(-1, -1));
 
-        // ---- page 1: queue (mirror note; rows live on home, this page jumps there) ----
-        ScrollView sv1 = new ScrollView(this);
-        LinearLayout p1 = pageCol(); sv1.addView(p1);
-        p1.addView(tv(t("下载队列", "Downloads"), 22, ink, true));
-        p1.addView(tv(tasks.isEmpty() ? t("暂无任务。去下载页粘贴链接解析，选画质或 MP3 即开始。",
-                                          "No tasks yet. Parse a link on the Download tab.")
-                                      : t("任务在下载页队列区实时显示进度，点下面回去看。",
-                                          "Progress shows live on the Download tab."), 14, sub, false), lp(-1, -2, 8));
-        Button goDl = btn(t("去下载页", "Go to Download"), true);
-        goDl.setOnClickListener(v -> showTab(0));
-        p1.addView(goDl, lp(-1, dp(52), 16));
-        pages[1] = sv1; pageHost.addView(sv1, new FrameLayout.LayoutParams(-1, -1));
+        // bottom parse button: big, state always visible
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setPadding(dp(22), dp(10), dp(22), dp(22));
+        parseBtn = btn(t("解析", "Parse"), true); parseBtn.setTextSize(17);
+        parseBtn.setOnClickListener(v -> parse());
+        bottom.addView(parseBtn, new LinearLayout.LayoutParams(-1, dp(56)));
+        shell.addView(bottom);
+        return shell;
+    }
 
-        // ---- page 2: history ----
-        ScrollView sv2 = new ScrollView(this);
-        LinearLayout p2 = pageCol(); sv2.addView(p2);
-        p2.addView(tv(t("历史记录", "History"), 22, ink, true));
-        historyBox = new LinearLayout(this); historyBox.setOrientation(LinearLayout.VERTICAL);
-        historyBox.setBackground(glassCard(20)); historyBox.setPadding(dp(16), dp(12), dp(16), dp(12));
-        p2.addView(historyBox, lp(-1, -2, 12));
-        renderHistory();
-        pages[2] = sv2; pageHost.addView(sv2, new FrameLayout.LayoutParams(-1, -1));
-
-        // ---- page 3: settings ----
-        ScrollView sv3 = new ScrollView(this);
-        LinearLayout p3 = pageCol(); sv3.addView(p3);
-        p3.addView(tv(t("设置", "Settings"), 22, ink, true));
-        LinearLayout setCard = new LinearLayout(this); setCard.setOrientation(LinearLayout.VERTICAL);
-        setCard.setBackground(glassCard(20)); setCard.setPadding(dp(16), dp(6), dp(16), dp(6));
-        setCard.addView(settingRow(saveLabel(), v -> {
-            boolean gal = sp.getBoolean("gallery", true);
-            sp.edit().putBoolean("gallery", !gal).apply(); buildUiKeep();
-        }));
-        setCard.addView(divider());
-        setCard.addView(settingRow(cookieLabel(), v -> {
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("*/*");
-            startActivityForResult(i, 7);
-        }));
-        setCard.addView(divider());
-        setCard.addView(settingRow(t("更新下载引擎", "Update engine"), v -> pool.execute(() -> {
-            try { YoutubeDL.getInstance().updateYoutubeDL(this, YoutubeDL.UpdateChannel._STABLE);
-                  ui(() -> setStatus(t("引擎已是最新", "Engine up to date"), 0xFF1FA855)); }
-            catch (Throwable e) { ui(() -> setStatus(t("更新失败，继续用内置引擎", "Update failed, using built-in engine"), 0xFFF0A020)); }
-        })));
-        p3.addView(setCard, lp(-1, -2, 12));
-        p3.addView(tv(t("X / Instagram 等需登录的内容：在电脑浏览器导出 cookies.txt 后在上面导入，本机保存、不上传；软件不收集账号密码。付费/加密内容不下载。",
-                        "For login-only X / Instagram content, export cookies.txt from a desktop browser and import above. Stored on-device only; no passwords collected."),
-                      13, sub, false), lp(-1, -2, 12));
-        p3.addView(tv("OxFlow Android v1.0.2", 12, sub, false), lp(-1, -2, 16));
-        pages[3] = sv3; pageHost.addView(sv3, new FrameLayout.LayoutParams(-1, -1));
-
-        // bottom tab bar
-        LinearLayout tabBar = new LinearLayout(this);
-        tabBar.setBackground(glassCard(0)); tabBar.setPadding(dp(12), dp(8), dp(12), dp(14));
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
-            TextView tb = tv(tabIcons[i] + "  " + tabNames[i], 14, sub, false);
-            tb.setGravity(Gravity.CENTER); tb.setMinHeight(dp(48));
-            tb.setOnClickListener(v -> showTab(idx));
-            tabBtns[i] = tb;
-            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, dp(48), 1);
-            if (i > 0) tp.leftMargin = dp(6);
-            tabBar.addView(tb, tp);
+    LinearLayout subPage(String title, View right) {
+        LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(16), dp(14), dp(16), dp(4));
+        TextView back = iconBtn("←"); back.setOnClickListener(v -> showPage(homePage));
+        top.addView(back);
+        if (right != null) {
+            top.addView(new View(this), new LinearLayout.LayoutParams(0, dp(44), 1));
+            top.addView(right);
         }
-        shell.addView(tabBar);
-        setContentView(frame);
-        showTab(curTab);
-        if (info != null) showInfo(info);
+        shell.addView(top);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(22), dp(16), dp(22), dp(24));
+        col.addView(tv(title, 30, ink, true));
+        sv.addView(col);
+        shell.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        shell.setTag(col);
+        return shell;
     }
-    LinearLayout pageCol() {
+    View buildHistory() {
+        TextView clear = tv(t("清除", "Clear"), 14, accent, true);
+        clear.setGravity(Gravity.CENTER); clear.setClickable(true);
+        clear.setBackground(pressBg(dark ? 0xFF1D2C3E : 0xFFE3EDF6, 999));
+        clear.setPadding(dp(16), 0, dp(16), 0);
+        clear.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(40)));
+        clear.setOnClickListener(v -> { sp.edit().remove("history").apply(); renderHistory(); });
+        LinearLayout shell = subPage(t("历史", "History"), clear);
+        LinearLayout col = (LinearLayout) shell.getTag();
+        historyBox = new LinearLayout(this); historyBox.setOrientation(LinearLayout.VERTICAL);
+        col.addView(historyBox, lp(-1, -2, 14));
+        renderHistory();
+        return shell;
+    }
+    void renderHistory() {
+        if (historyBox == null) return;
+        historyBox.removeAllViews();
+        String h = sp.getString("history", "");
+        if (h.isEmpty()) { historyBox.addView(tv(t("暂无记录", "No history yet"), 14, sub, false)); return; }
+        for (String hline : h.split("\n")) {
+            TextView v = tv(hline, 15, ink, false);
+            v.setMaxLines(2); v.setEllipsize(TextUtils.TruncateAt.END);
+            v.setPadding(0, dp(10), 0, dp(10));
+            historyBox.addView(v);
+            View d = new View(this); d.setBackgroundColor(line);
+            historyBox.addView(d, new LinearLayout.LayoutParams(-1, dp(1)));
+        }
+    }
+
+    View buildSettings() {
+        LinearLayout shell = subPage(t("设置", "Settings"), null);
+        LinearLayout col = (LinearLayout) shell.getTag();
+
+        col.addView(groupLabel(t("下载", "Downloads")), lp(-1, -2, 18));
+        LinearLayout g1 = groupCard();
+        g1.addView(settingRow(t("下载目录", "Save to"), saveValue(), v -> {
+            sp.edit().putBoolean("gallery", !sp.getBoolean("gallery", true)).apply(); rebuild();
+        }));
+        g1.addView(divider());
+        g1.addView(settingRow(t("默认格式", "Default format"), formatValue(), v -> {
+            sp.edit().putInt("defFmt", (sp.getInt("defFmt", 0) + 1) % 3).apply(); rebuild();
+        }));
+        g1.addView(divider());
+        g1.addView(settingRow(t("更新引擎", "Update engine"), "", v -> updateEngine()));
+        col.addView(g1, lp(-1, -2, 8));
+
+        col.addView(groupLabel(t("外观", "Appearance")), lp(-1, -2, 22));
+        LinearLayout g2 = groupCard();
+        g2.addView(settingRow(t("主题", "Theme"), themeValue(), v -> {
+            sp.edit().putInt("themeMode", (sp.getInt("themeMode", 0) + 1) % 3).apply();
+            int m = sp.getInt("themeMode", 0);
+            dark = m == 2 || (m == 0 && (getResources().getConfiguration().uiMode & 0x30) == 0x20);
+            rebuild();
+        }));
+        g2.addView(divider());
+        g2.addView(settingRow(t("语言", "Language"), en ? "English" : "中文", v -> {
+            en = !en; sp.edit().putBoolean("en", en).apply(); rebuild();
+        }));
+        col.addView(g2, lp(-1, -2, 8));
+
+        col.addView(groupLabel(t("关于", "About")), lp(-1, -2, 22));
+        LinearLayout g3 = groupCard();
+        g3.addView(settingRow("OxFlow", "v1.0.3", null));
+        col.addView(g3, lp(-1, -2, 8));
+        return shell;
+    }
+    TextView groupLabel(String s) { return tv(s, 13, sub, true); }
+    LinearLayout groupCard() {
         LinearLayout c = new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(18), dp(8), dp(18), dp(24)); return c;
+        GradientDrawable g = round(card, 16); g.setStroke(dp(1), line);
+        c.setBackground(g); c.setPadding(dp(16), dp(2), dp(16), dp(2));
+        return c;
     }
-    View emptyRow(String s) {
-        TextView v = tv(s, 13, sub, false); v.setGravity(Gravity.CENTER);
-        v.setBackground(glassCard(16)); v.setPadding(dp(16), dp(18), dp(16), dp(18));
-        return v;
+    View divider() {
+        View v = new View(this); v.setBackgroundColor(line);
+        v.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(1))); return v;
     }
-    View divider() { View v = new View(this); v.setBackgroundColor(line);
-        v.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(1))); return v; }
-    View settingRow(String label, View.OnClickListener click) {
+    View settingRow(String label, String value, View.OnClickListener click) {
         LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setMinimumHeight(dp(56)); r.setOnClickListener(click);
-        TextView l = tv(label, 15, ink, false);
-        r.addView(l, new LinearLayout.LayoutParams(0, -2, 1));
-        r.addView(tv("›", 20, sub, false));
+        r.setMinimumHeight(dp(56)); r.setPadding(dp(4), 0, dp(4), 0);
+        if (click != null) { r.setClickable(true); r.setBackground(pressBg(card, 10)); r.setOnClickListener(click); }
+        r.addView(tv(label, 16, ink, false), new LinearLayout.LayoutParams(0, -2, 1));
+        if (!value.isEmpty()) r.addView(tv(value, 14, sub, false));
+        if (click != null) {
+            TextView chev = tv("  ›", 18, sub, false); r.addView(chev);
+        }
         return r;
     }
-    void showTab(int idx) {
-        curTab = idx;
-        for (int i = 0; i < 4; i++) {
-            if (pages[i] != null) pages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
-            if (tabBtns[i] != null) {
-                tabBtns[i].setTextColor(i == idx ? Color.WHITE : sub);
-                tabBtns[i].setTypeface(i == idx ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                tabBtns[i].setBackground(i == idx ? primaryBg(999) : null);
+    String saveValue() {
+        return sp.getBoolean("gallery", true) ? t("相册", "Gallery") : t("下载目录", "Downloads");
+    }
+    String formatValue() {
+        switch (sp.getInt("defFmt", 0)) {
+            case 1: return t("720p 以内", "Up to 720p");
+            case 2: return t("只声音 MP3", "Audio MP3");
+            default: return t("最佳画质", "Best quality");
+        }
+    }
+    String themeValue() {
+        switch (sp.getInt("themeMode", 0)) {
+            case 1: return t("浅色", "Light");
+            case 2: return t("深色", "Dark");
+            default: return t("跟随系统", "System");
+        }
+    }
+    void updateEngine() {
+        setStatus(t("正在更新引擎…", "Updating engine…"), sub);
+        showPage(homePage);
+        pool.execute(() -> {
+            try {
+                YoutubeDL.getInstance().updateYoutubeDL(this, YoutubeDL.UpdateChannel._STABLE);
+                ui(() -> setStatus(t("引擎已更新", "Engine updated"), sub));
+            } catch (Throwable e) {
+                ui(() -> setStatus(t("更新失败，继续使用", "Update failed, keep using current"), danger));
             }
-        }
+        });
     }
-    String saveLabel() {
-        return t("保存位置：", "Save to: ") + (sp.getBoolean("gallery", true)
-            ? t("相册（Movies/OxFlow）", "Gallery (Movies/OxFlow)")
-            : t("下载（Download/OxFlow）", "Downloads (Download/OxFlow)"));
+
+    void setStatus(String msg, int color) {
+        if (status != null) { status.setText(msg); status.setTextColor(color); }
     }
-    File cookieFile() { return new File(getFilesDir(), "cookies.txt"); }
-    String cookieLabel() {
-        return cookieFile().exists() ? t("登录 Cookie：已导入（点按更换）", "Login cookies: imported (tap to replace)")
-                                     : t("导入登录 Cookie（cookies.txt）", "Import login cookies (cookies.txt)");
-    }
-    @Override protected void onActivityResult(int req, int res, Intent data) {
-        if (req == 7 && res == RESULT_OK && data != null && data.getData() != null) {
-            try (InputStream in = getContentResolver().openInputStream(data.getData());
-                 OutputStream out = new FileOutputStream(cookieFile())) {
-                byte[] buf = new byte[8192]; int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                status.setText(t("Cookie 已导入，再解析一次试试", "Cookies imported, parse again"));
-                buildUiKeep();
-            } catch (Exception e) { status.setText(t("导入失败：", "Import failed: ") + e.getMessage()); }
-        }
-    }
-    void buildUiKeep() { String u = urlBox.getText().toString(); buildUi(); urlBox.setText(u); }
-    void ui(Runnable r) { runOnUiThread(r); }
-    void askNotify() {
-        try {
-            if (Build.VERSION.SDK_INT >= 33
-                    && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
-                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
-        } catch (Throwable ignored) {}
+    void refreshEngineStatus() {
+        if (parsing) return;
+        if (engineState == 0) setStatus(t("正在准备…", "Preparing…"), sub);
+        else if (engineState == 2) setStatus(t("准备失败，点解析重试", "Setup failed — tap Parse to retry"), danger);
+        else setStatus("", sub);
     }
     void showFatal(Throwable e) {
         try {
@@ -372,146 +420,181 @@ public class MainActivity extends Activity {
             setContentView(v);
         } catch (Throwable ignored) {}
     }
+    void askNotify() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+        } catch (Throwable ignored) {}
+    }
 
+    // ---------- engine / parse ----------
     void initEngine() {
+        engineState = 0; refreshEngineStatus();
         pool.execute(() -> {
             try {
                 YoutubeDL.getInstance().init(this);
                 FFmpeg.getInstance().init(this);
-                engineReady = true;
-                ui(() -> setStatus(t("引擎就绪", "Engine ready"), 0xFF1FA855));
+                engineState = 1;
+                ui(this::refreshEngineStatus);
+                // keep the engine current without asking: once a day, silent
+                long last = sp.getLong("engineUpdatedAt", 0);
+                if (System.currentTimeMillis() - last > 24L * 3600 * 1000) {
+                    try {
+                        YoutubeDL.getInstance().updateYoutubeDL(this, YoutubeDL.UpdateChannel._STABLE);
+                        sp.edit().putLong("engineUpdatedAt", System.currentTimeMillis()).apply();
+                    } catch (Throwable ignored) {}
+                }
             } catch (Throwable e) {
-                engineReady = false;
-                ui(() -> {
-                    setStatus(t("引擎初始化失败，点下面重试", "Engine init failed — tap retry below"), 0xFFD33A2C); cover.setVisibility(View.GONE);
-                    titleView.setText(t("引擎没准备好", "Engine not ready"));
-                    metaView.setText(e.getClass().getSimpleName() + ": " + e.getMessage());
-                    formatsBox.removeAllViews();
-                    Button r = btn(t("重试准备引擎", "Retry engine setup"), true);
-                    r.setOnClickListener(v -> { setStatus(t("正在准备下载引擎…", "Preparing engine…"), 0xFFF0A020); initEngine(); });
-                    formatsBox.addView(r, lp(-1, dp(52), 6));
-                });
+                engineState = 2;
+                ui(this::refreshEngineStatus);
             }
         });
     }
-
+    /** Immediate, unmistakable parse state: text + spinner + disabled look. */
+    void setParsing(boolean on, String msg) {
+        parsing = on;
+        if (parseBtn != null) {
+            parseBtn.setEnabled(!on);
+            parseBtn.setText(on ? t("解析中…", "Parsing…") : t("解析", "Parse"));
+            parseBtn.setTextColor(on ? (dark ? 0xFF8FA3B8 : 0xFF5B7186) : onAccent);
+        }
+        if (spinner != null) spinner.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (msg != null) setStatus(msg, sub);
+    }
     void parse() {
+        if (parsing) return;
         String url = extractUrl(urlBox.getText().toString());
-        if (!url.startsWith("http")) { status.setText(t("先粘贴一个链接", "Paste a link first")); return; }
+        if (!url.startsWith("http")) {
+            setStatus(t("先粘贴一个链接", "Paste a link first"), danger);
+            urlBox.requestFocus();
+            return;
+        }
         currentUrl = url;
-        parseBtn.setEnabled(false);
-        setStatus(t("解析中…", "Parsing…"), 0xFFF0A020);
+        resultBox.setVisibility(View.GONE);
+        // Feedback first, before any waiting: this is the fix for "no reaction".
+        setParsing(true, engineState == 1 ? t("解析中…", "Parsing…")
+                                          : t("正在准备，马上解析…", "Preparing, then parsing…"));
+        if (engineState == 2) initEngine();
         pool.execute(() -> {
             long deadline = System.currentTimeMillis() + 60000;
-            while (!engineReady && System.currentTimeMillis() < deadline) {
-                try { Thread.sleep(300); } catch (InterruptedException ie) { break; }
+            while (engineState == 0 && System.currentTimeMillis() < deadline) {
+                try { Thread.sleep(200); } catch (InterruptedException ie) { break; }
             }
-            try {
-                YoutubeDLRequest req = new YoutubeDLRequest(url);
-                if (cookieFile().exists()) req.addOption("--cookies", cookieFile().getAbsolutePath());
-                req.addOption("--no-playlist");
-                VideoInfo vi = YoutubeDL.getInstance().getInfo(req);
-                info = vi;
-                ui(() -> showInfo(vi));
-            } catch (Throwable e) {
-                ui(() -> {
-                    parseBtn.setEnabled(true);
-                    titleView.setText(t("解析失败", "Parse failed"));
-                    metaView.setText(friendly(e.getMessage()));
-                    formatsBox.removeAllViews();
-                    if (isDirectFile(url)) {
-                        Button d = btn(t("这是直链文件，直接下载", "Direct file link — download it"), true);
-                        d.setOnClickListener(v -> startDirect(url));
-                        formatsBox.addView(d, lp(-1, dp(52), 6));
-                    }
-                    status.setText("");
-                });
+            if (engineState != 1) {
+                ui(() -> { setParsing(false, null); showFailure(url,
+                        t("准备失败，检查网络后重试", "Setup failed — check network and retry")); });
+                return;
             }
+            Throwable lastErr = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                if (attempt == 1)
+                    ui(() -> setStatus(t("正在重试…", "Retrying…"), sub));
+                try {
+                    YoutubeDLRequest req = new YoutubeDLRequest(url);
+                    req.addOption("--no-playlist");
+                    req.addOption("--socket-timeout", "20");
+                    req.addOption("--retries", "3");
+                    VideoInfo vi = YoutubeDL.getInstance().getInfo(req);
+                    info = vi;
+                    ui(() -> { setParsing(false, ""); showInfo(vi); });
+                    return;
+                } catch (Throwable e) { lastErr = e; }
+            }
+            final Throwable err = lastErr;
+            ui(() -> { setParsing(false, "");
+                       showFailure(url, friendly(err == null ? null : err.getMessage())); });
         });
+    }
+    void showFailure(String url, String msg) {
+        resultBox.setVisibility(View.VISIBLE);
+        titleView.setText(t("解析失败", "Parse failed"));
+        metaView.setText(msg); metaView.setTextColor(danger);
+        formatsBox.removeAllViews();
+        if (isDirectFile(url)) {
+            Button d = btn(t("直接下载这个文件", "Download this file"), true);
+            d.setOnClickListener(v -> startDirect(url));
+            formatsBox.addView(d, lp(-1, dp(52), 4));
+        }
     }
     boolean isDirectFile(String u) {
         String s = u.toLowerCase().split("\\?")[0];
         return s.matches(".*\\.(mp4|mov|mkv|webm|mp3|m4a|wav|zip|pdf|apk)$");
     }
     String friendly(String m) {
-        if (m == null) return t("未知错误，换个链接试试", "Unknown error");
+        if (m == null) return t("解析失败，换个链接试试", "Parse failed, try another link");
         String s = m.toLowerCase();
-        if (s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private"))
-            return t("这个内容需要登录。导入 Cookie（设置里）后再解析。", "Login required. Import cookies in Settings, then parse again.");
-        if (s.contains("not available") || s.contains("removed") || s.contains("404"))
-            return t("内容不存在或已删除，核对链接。", "Content not found or removed.");
-        if (s.contains("network") || s.contains("timed out") || s.contains("unable to download"))
-            return t("网络不通，检查网络后重试。", "Network error, check connection and retry.");
-        return m.length() > 220 ? m.substring(0, 220) : m;
+        if (s.contains("sign in") || s.contains("login") || s.contains("private")
+                || s.contains("age") || s.contains("members"))
+            return t("这个内容无法下载", "This content can't be downloaded");
+        if (s.contains("not available") || s.contains("removed") || s.contains("404")
+                || s.contains("unsupported url") || s.contains("no video"))
+            return t("链接无效或内容不存在", "Invalid link or content not found");
+        if (s.contains("network") || s.contains("timed out") || s.contains("unable to download")
+                || s.contains("connection"))
+            return t("网络不通，检查网络后重试", "Network error — check connection and retry");
+        String one = m.replaceAll("\\s+", " ").trim();
+        return one.length() > 160 ? one.substring(0, 160) : one;
     }
 
     void showInfo(VideoInfo vi) {
-        parseBtn.setEnabled(true); setStatus(t("解析完成，选画质或 MP3 下载", "Parsed — pick quality or MP3"), 0xFF1FA855); cover.setVisibility(View.VISIBLE);
+        resultBox.setVisibility(View.VISIBLE);
         String title = vi.getTitle() != null ? vi.getTitle() : t("无标题", "Untitled");
         titleView.setText(title);
         StringBuilder meta = new StringBuilder();
-        if (vi.getUploader() != null) meta.append(vi.getUploader()).append("  ");
-        if (vi.getDuration() > 0) meta.append(fmtDur(vi.getDuration())).append("  ");
-        if (vi.getExtractorKey() != null) meta.append(vi.getExtractorKey());
-        metaView.setText(meta.toString());
-        if (vi.getThumbnail() != null) loadCover(vi.getThumbnail());
+        if (vi.getUploader() != null) meta.append(vi.getUploader());
+        if (vi.getDuration() > 0) {
+            if (meta.length() > 0) meta.append(" · ");
+            meta.append(fmtDur(vi.getDuration()));
+        }
+        metaView.setText(meta.toString()); metaView.setTextColor(sub);
         formatsBox.removeAllViews();
-        // video qualities: best format per height
         TreeMap<Integer, VideoFormat> byH = new TreeMap<>(Collections.reverseOrder());
-        VideoFormat bestAudio = null;
         if (vi.getFormats() != null) for (VideoFormat f : vi.getFormats()) {
             if (f.getVcodec() != null && !"none".equals(f.getVcodec()) && f.getHeight() > 0) {
                 VideoFormat old = byH.get(f.getHeight());
                 if (old == null || f.getTbr() > old.getTbr()) byH.put(f.getHeight(), f);
             }
-            if ((f.getVcodec() == null || "none".equals(f.getVcodec()))
-                    && f.getAcodec() != null && !"none".equals(f.getAcodec())) {
-                if (bestAudio == null || f.getAbr() > bestAudio.getAbr()) bestAudio = f;
-            }
         }
-        formatsBox.addView(tv(t("选择画质下载", "Choose quality"), 14, sub, true), lp(-1, -2, 6));
+        int def = sp.getInt("defFmt", 0);
         if (byH.isEmpty()) {
-            Button d = btn(t("下载视频（最佳画质）", "Download video (best)"), true);
-            d.setOnClickListener(v -> startDownload(title, "bestvideo+bestaudio/best", false, t("最佳画质", "Best")));
-            formatsBox.addView(d, lp(-1, dp(52), 8));
+            Button d = btn(t("下载视频", "Download video"), def != 2);
+            d.setOnClickListener(v -> startDownload(title, "bestvideo+bestaudio/best", false,
+                    t("最佳画质", "Best")));
+            formatsBox.addView(d, lp(-1, dp(52), 4));
         } else {
-            LinearLayout rowL = null; int col = 0;
+            boolean first = true;
             for (Map.Entry<Integer, VideoFormat> e : byH.entrySet()) {
                 VideoFormat f = e.getValue();
                 String label = e.getKey() + "p" + (f.getFps() > 30 ? f.getFps() : "")
-                    + (f.getFileSize() > 0 ? " · " + fmtSize(f.getFileSize()) : "")
-                    + (f.getExt() != null ? " · " + f.getExt().toUpperCase() : "");
-                if (col % 2 == 0) { rowL = new LinearLayout(this); formatsBox.addView(rowL, lp(-1, -2, 8)); }
-                Button d = btn("⬇ " + label, e.getKey() >= 720);
+                    + (f.getFileSize() > 0 ? " · " + fmtSize(f.getFileSize()) : "");
+                boolean primary = def == 0 ? first : def == 1 && e.getKey() <= 720 && first720(byH, e.getKey());
+                Button d = btn(label, primary);
                 String fid = f.getFormatId();
                 d.setOnClickListener(v -> startDownload(title, fid + "+bestaudio/best", false, label));
-                LinearLayout.LayoutParams dp2 = new LinearLayout.LayoutParams(0, dp(50), 1);
-                if (col % 2 == 1) dp2.leftMargin = dp(8);
-                rowL.addView(d, dp2); col++;
+                formatsBox.addView(d, lp(-1, dp(50), first ? 4 : 8));
+                first = false;
             }
         }
-        Button a = btn(t("🎵 只下载声音（MP3）", "🎵 Audio only (MP3)"), false);
+        Button a = btn(t("只下载声音 MP3", "Audio only MP3"), def == 2);
         a.setOnClickListener(v -> startDownload(title, "bestaudio/best", true, "MP3"));
-        formatsBox.addView(a, lp(-1, dp(52), 10));
+        formatsBox.addView(a, lp(-1, dp(52), 8));
     }
-    void loadCover(String url) {
-        pool.execute(() -> {
-            try {
-                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                c.setConnectTimeout(10000); c.setReadTimeout(10000);
-                Bitmap bmp = BitmapFactory.decodeStream(c.getInputStream());
-                if (bmp != null) ui(() -> cover.setImageBitmap(bmp));
-            } catch (Throwable ignored) {}
-        });
+    boolean first720(TreeMap<Integer, VideoFormat> byH, int h) {
+        for (int k : byH.keySet()) if (k <= 720) return k == h;
+        return false;
     }
-    static String fmtDur(int s) { return s >= 3600 ? (s/3600) + ":" + String.format("%02d:%02d", s%3600/60, s%60)
-                                                    : (s/60) + ":" + String.format("%02d", s%60); }
+    static String fmtDur(int s) {
+        return s >= 3600 ? (s / 3600) + ":" + String.format("%02d:%02d", s % 3600 / 60, s % 60)
+                         : (s / 60) + ":" + String.format("%02d", s % 60);
+    }
     static String fmtSize(long n) {
-        if (n >= 1<<30) return String.format("%.2f GB", n / 1073741824.0);
-        if (n >= 1<<20) return String.format("%.1f MB", n / 1048576.0);
+        if (n >= 1 << 30) return String.format("%.2f GB", n / 1073741824.0);
+        if (n >= 1 << 20) return String.format("%.1f MB", n / 1048576.0);
         return (n >> 10) + " KB";
     }
 
+    // ---------- download queue ----------
     File outDir() {
         File d = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "OxFlow");
         d.mkdirs(); return d;
@@ -521,24 +604,27 @@ public class MainActivity extends Activity {
         Task tk = new Task(); tk.id = ++taskSeq; tk.title = title; tk.url = currentUrl;
         tk.format = format; tk.audio = audio; tk.label = label;
         tasks.add(0, tk); addTaskRow(tk); runTask(tk);
-        status.setText(t("已加入下载队列", "Added to queue"));
+        setStatus(t("开始下载", "Downloading"), sub);
     }
     void startDirect(String url) {
         askNotify();
-        Task tk = new Task(); tk.id = ++taskSeq; tk.title = url.substring(url.lastIndexOf('/') + 1);
-        tk.url = url; tk.format = "direct"; tk.label = t("直链", "Direct");
+        Task tk = new Task(); tk.id = ++taskSeq;
+        tk.title = url.substring(url.lastIndexOf('/') + 1).split("\\?")[0];
+        tk.url = url; tk.format = "direct"; tk.label = t("文件", "File");
         tasks.add(0, tk); addTaskRow(tk); runTask(tk);
     }
     void addTaskRow(Task tk) {
-        if (tasks.size() == 1 && queueBox.getChildCount() == 1
-                && queueBox.getChildAt(0) instanceof TextView) queueBox.removeAllViews();
+        queueHead.setVisibility(View.VISIBLE);
         LinearLayout r = new LinearLayout(this); r.setOrientation(LinearLayout.VERTICAL);
-        r.setBackground(glassCard(16)); r.setPadding(dp(16), dp(14), dp(16), dp(14));
-        tk.rowTitle = tv(tk.title + " · " + tk.label, 15, ink, true);
-        tk.rowTitle.setMaxLines(2); tk.rowTitle.setEllipsize(TextUtils.TruncateAt.END);
-        r.addView(tk.rowTitle);
+        GradientDrawable g = round(card, 16); g.setStroke(dp(1), line);
+        r.setBackground(g); r.setPadding(dp(16), dp(14), dp(16), dp(14));
+        TextView tt = tv(tk.title + " · " + tk.label, 15, ink, true);
+        tt.setMaxLines(2); tt.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(tt);
         tk.bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        tk.bar.setMax(1000); tk.bar.getProgressDrawable().setColorFilter(accent, PorterDuff.Mode.SRC_IN); r.addView(tk.bar, lp(-1, dp(8), 8));
+        tk.bar.setMax(1000);
+        tk.bar.getProgressDrawable().setColorFilter(accent, PorterDuff.Mode.SRC_IN);
+        r.addView(tk.bar, lp(-1, dp(8), 10));
         LinearLayout br = new LinearLayout(this); br.setGravity(Gravity.CENTER_VERTICAL);
         tk.rowMeta = tv("", 13, sub, false);
         br.addView(tk.rowMeta, new LinearLayout.LayoutParams(0, -2, 1));
@@ -546,7 +632,6 @@ public class MainActivity extends Activity {
         tk.btn.setOnClickListener(v -> toggleTask(tk));
         br.addView(tk.btn, new LinearLayout.LayoutParams(dp(96), dp(48)));
         r.addView(br, lp(-1, -2, 6));
-        tk.row = r;
         queueBox.addView(r, 0, lp(-1, -2, 8));
         refreshRow(tk);
     }
@@ -569,7 +654,7 @@ public class MainActivity extends Activity {
                         : String.format("%.1f%%", tk.pct))
                         + (tk.speed.isEmpty() ? "" : " · " + tk.speed)
                         + (tk.eta > 0 ? " · " + t("剩 ", "") + fmtDur((int) tk.eta) : ""); break;
-                case "paused": s = t("已暂停，点继续断点续传", "Paused — resume continues"); break;
+                case "paused": s = t("已暂停", "Paused"); break;
                 case "done": s = t("完成 · ", "Done · ") + tk.msg; break;
                 case "failed": s = t("失败：", "Failed: ") + tk.msg; break;
                 default: s = t("排队中", "Queued");
@@ -581,40 +666,38 @@ public class MainActivity extends Activity {
             if ("done".equals(tk.state)) tk.btn.setOnClickListener(v -> openSaved(tk));
         });
     }
-    Uri savedUri;
     void openSaved(Task tk) {
-        if (savedUri == null) return;
+        if (tk.savedUri == null) return;
         Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(savedUri, tk.audio ? "audio/*" : "video/*");
+        i.setDataAndType(tk.savedUri, tk.audio ? "audio/*" : "video/*");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try { startActivity(i); } catch (Exception e) { status.setText(t("没有可打开的应用", "No app to open it")); }
+        try { startActivity(i); }
+        catch (Exception e) { setStatus(t("没有可打开的应用", "No app to open it"), danger); }
     }
-
     void runTask(Task tk) {
         tk.state = "running"; tk.msg = ""; refreshRow(tk);
         pool.execute(() -> {
             try {
                 if ("direct".equals(tk.format)) { downloadDirect(tk); return; }
                 YoutubeDLRequest req = new YoutubeDLRequest(tk.url);
-                if (cookieFile().exists()) req.addOption("--cookies", cookieFile().getAbsolutePath());
                 req.addOption("--no-playlist");
+                req.addOption("--socket-timeout", "20");
                 req.addOption("-f", tk.format);
                 req.addOption("-o", new File(outDir(), "%(title).70s.%(ext)s").getAbsolutePath());
                 req.addOption("--continue");
+                req.addOption("--retries", "5");
+                req.addOption("--fragment-retries", "5");
                 req.addOption("--newline");
                 if (tk.audio) { req.addOption("-x"); req.addOption("--audio-format", "mp3"); }
                 else req.addOption("--merge-output-format", "mp4");
                 YoutubeDL.getInstance().execute(req, "ox" + tk.id, (pct, eta, line) -> {
                     tk.pct = pct; tk.eta = eta;
-                    long now = System.currentTimeMillis();
-                    if (line != null && line.contains("/s")) {
+                    if (line != null && line.contains("/s"))
                         for (String w : line.split("\\s+")) if (w.endsWith("/s")) tk.speed = w;
-                    }
                     refreshRow(tk);
                     return kotlin.Unit.INSTANCE;
                 });
-                File f = newestFile();
-                finishTask(tk, f);
+                finishTask(tk, newestFile());
             } catch (YoutubeDL.CanceledException e) {
                 if (!"paused".equals(tk.state)) tk.state = "paused";
                 refreshRow(tk);
@@ -633,7 +716,7 @@ public class MainActivity extends Activity {
     void downloadDirect(Task tk) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(tk.url).openConnection();
         c.setConnectTimeout(15000); c.setReadTimeout(30000);
-        File f = new File(outDir(), tk.title.split("\\?")[0]);
+        File f = new File(outDir(), tk.title);
         long have = f.exists() ? f.length() : 0;
         if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
         c.connect();
@@ -641,14 +724,17 @@ public class MainActivity extends Activity {
         long total = c.getContentLengthLong() + (append ? have : 0);
         try (InputStream in = c.getInputStream();
              OutputStream out = new FileOutputStream(f, append)) {
-            byte[] buf = new byte[65536]; int n; long done = append ? have : 0, t0 = System.currentTimeMillis();
+            byte[] buf = new byte[65536]; int n;
+            long done = append ? have : 0, t0 = System.currentTimeMillis();
             while ((n = in.read(buf)) > 0) {
                 if ("paused".equals(tk.state)) return;
                 out.write(buf, 0, n); done += n;
                 if (total > 0) tk.pct = done * 100f / total;
                 long dt = System.currentTimeMillis() - t0;
-                if (dt > 500) { tk.speed = fmtSize(done * 1000 / dt) + "/s";
-                    tk.eta = total > done ? (total - done) * dt / Math.max(1, done) / 1000 : -1; }
+                if (dt > 500) {
+                    tk.speed = fmtSize(done * 1000 / dt) + "/s";
+                    tk.eta = total > done ? (total - done) * dt / Math.max(1, done) / 1000 : -1;
+                }
                 refreshRow(tk);
             }
         }
@@ -657,32 +743,34 @@ public class MainActivity extends Activity {
     void finishTask(Task tk, File f) throws Exception {
         if (f == null || !f.exists()) throw new Exception(t("没找到下载文件", "Downloaded file not found"));
         boolean gallery = sp.getBoolean("gallery", true);
-        String mime = tk.audio ? "audio/mpeg" : (f.getName().endsWith(".mp4") ? "video/mp4" : "application/octet-stream");
+        String mime = tk.audio ? "audio/mpeg"
+                : (f.getName().endsWith(".mp4") ? "video/mp4" : "application/octet-stream");
         ContentValues cv = new ContentValues();
         cv.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
         cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
         cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
                (gallery ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_DOWNLOADS) + "/OxFlow");
         Uri uri = getContentResolver().insert(
-            gallery ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            gallery ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    : MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
         if (uri != null) {
             try (InputStream in = new FileInputStream(f);
                  OutputStream out = getContentResolver().openOutputStream(uri)) {
                 byte[] buf = new byte[65536]; int n;
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             }
-            savedUri = uri; f.delete();
+            tk.savedUri = uri; f.delete();
         }
         tk.state = "done"; tk.pct = 100;
-        tk.msg = (gallery ? t("已存相册 Movies/OxFlow", "Saved to Movies/OxFlow")
-                          : t("已存 Download/OxFlow", "Saved to Download/OxFlow"));
+        tk.msg = gallery ? t("已存相册", "Saved to Gallery") : t("已存下载目录", "Saved to Downloads");
         addHistory(tk.title + " · " + tk.label);
         refreshRow(tk); notifyDone(tk);
     }
     void notifyDone(Task tk) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26)
-            nm.createNotificationChannel(new NotificationChannel("dl", "OxFlow", NotificationManager.IMPORTANCE_DEFAULT));
+            nm.createNotificationChannel(new NotificationChannel(
+                    "dl", "OxFlow", NotificationManager.IMPORTANCE_DEFAULT));
         Notification n = new Notification.Builder(this, "dl")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(t("下载完成", "Download complete"))
@@ -696,16 +784,5 @@ public class MainActivity extends Activity {
         for (int i = 0; i < Math.min(lines.length, 29); i++) sb.append("\n").append(lines[i]);
         sp.edit().putString("history", sb.toString()).apply();
         ui(this::renderHistory);
-    }
-    void renderHistory() {
-        if (historyBox == null) return;
-        historyBox.removeAllViews();
-        String h = sp.getString("history", "");
-        if (h.isEmpty()) { historyBox.addView(tv(t("暂无记录", "No history yet"), 13, sub, false)); return; }
-        for (String line : h.split("\n")) {
-            TextView v = tv("· " + line, 14, ink, false);
-            v.setMaxLines(1); v.setEllipsize(TextUtils.TruncateAt.END);
-            historyBox.addView(v, lp(-1, -2, 4));
-        }
     }
 }
