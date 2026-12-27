@@ -1,0 +1,15 @@
+# signing secrets — never commit
+*.keystore
+.keystore-pass
+# build outputs
+build/
+dist/
+# downloaded dependency binaries (fetched by build.sh from Maven Central)
+deps/*.aar
+deps/*.jar
+deps/x/
+deps/x-ffmpeg/
+deps/x-common/
+# local promo drafts
+promo-*.md
+progress.md
