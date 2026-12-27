@@ -54,12 +54,16 @@ public class MainActivity extends Activity {
         }
     }
     View homePage, historyPage, settingsPage, loginPage;
+    TextView ytLoginValue;
     WebView loginWeb; String loginReturnUrl = "";
     VideoInfo info; String currentUrl = ""; String parseClient = null;
     // YouTube bot-check rotation: clients that answer without login when
     // the default chain is refused (verified 2026-12-28 on Shorts link).
     static final String[] YT_CLIENTS = {null, "tv_embedded", "android_testsuite",
             "visionos", "android_vr", "android_creator", "ios_creator", "android_music"};
+    // Signed in: web clients first (they honour the login cookies).
+    static final String[] YT_CLIENTS_LOGIN = {null, "web_safari", "mweb",
+            "tv_embedded", "android_testsuite", "visionos"};
     ExecutorService pool = Executors.newFixedThreadPool(3);
     volatile int engineState = 0; // 0 preparing, 1 ready, 2 failed
     volatile boolean parsing = false;
@@ -190,6 +194,7 @@ public class MainActivity extends Activity {
         if (page == 1) showPage(historyPage); else if (page == 2) showPage(settingsPage);
     }
     void showPage(View p) {
+        if (p == settingsPage) refreshYtLoginRow();
         homePage.setVisibility(p == homePage ? View.VISIBLE : View.GONE);
         historyPage.setVisibility(p == historyPage ? View.VISIBLE : View.GONE);
         settingsPage.setVisibility(p == settingsPage ? View.VISIBLE : View.GONE);
@@ -432,9 +437,10 @@ public class MainActivity extends Activity {
         g1.addView(divider());
         g1.addView(settingRow(t("更新引擎", "Update engine"), "", v -> updateEngine()));
         g1.addView(divider());
-        g1.addView(settingRow(t("YouTube 登录", "YouTube sign-in"),
-                hasYtLogin() ? t("已登录", "Signed in") : t("未登录", "Not signed in"),
-                v -> ytLoginRow()));
+        View ytRow = settingRow(t("YouTube 登录", "YouTube sign-in"),
+                ytLoginLabel(), v -> ytLoginRow());
+        ytLoginValue = (TextView) ((LinearLayout) ytRow).getChildAt(1);
+        g1.addView(ytRow);
         col.addView(g1, lp(-1, -2, 8));
 
         col.addView(groupLabel(t("外观", "Appearance")), lp(-1, -2, 22));
@@ -453,7 +459,7 @@ public class MainActivity extends Activity {
 
         col.addView(groupLabel(t("关于", "About")), lp(-1, -2, 22));
         LinearLayout g3 = groupCard();
-        g3.addView(settingRow("OxFlow", "v1.0.7", null));
+        g3.addView(settingRow("OxFlow", "v1.0.8", null));
         col.addView(g3, lp(-1, -2, 8));
         return shell;
     }
@@ -639,9 +645,10 @@ public class MainActivity extends Activity {
                         t("准备失败，检查网络后重试", "Setup failed — check network and retry")); });
                 return;
             }
-            Throwable lastErr = null;
+            Throwable lastErr = null; Throwable botErr = null;
             boolean yt = url.contains("youtube.com") || url.contains("youtu.be");
-            String[] clients = yt ? YT_CLIENTS : new String[]{null, null};
+            String[] clients = yt ? (hasYtLogin() ? YT_CLIENTS_LOGIN : YT_CLIENTS)
+                    : new String[]{null, null};
             for (int attempt = 0; attempt < clients.length; attempt++) {
                 if (attempt > 0) {
                     final int n = attempt + 1, total = clients.length;
@@ -653,7 +660,6 @@ public class MainActivity extends Activity {
                     if (yt && hasYtLogin())
                         req.addOption("--cookies", ytCookieFile().getAbsolutePath());
                     req.addOption("--no-playlist");
-                    req.addOption("-4");
                     req.addOption("--socket-timeout", "12");
                     req.addOption("--retries", "1");
                     req.addOption("--extractor-retries", "1");
@@ -676,17 +682,18 @@ public class MainActivity extends Activity {
                     lastErr = e.getCause() != null && e instanceof ExecutionException ? e.getCause() : e;
                     String em = lastErr.getMessage() == null ? ""
                             : lastErr.getMessage().toLowerCase();
+                    if (em.contains("sign in to confirm") || em.contains("not a bot")
+                            || em.contains("captcha")) botErr = lastErr;
                     // Definitive answers: rotating clients cannot help.
                     if (em.contains("private video") || em.contains("members-only")
                             || em.contains("video unavailable") || em.contains("removed")
                             || em.contains("unsupported url")) break;
                 }
             }
-            final Throwable err = lastErr;
-            String em2 = err == null || err.getMessage() == null ? ""
-                    : err.getMessage().toLowerCase();
-            final boolean bot = em2.contains("sign in to confirm")
-                    || em2.contains("not a bot") || em2.contains("captcha");
+            // Bot-block in ANY attempt outranks a later network error:
+            // never misreport verification block as 网络不通.
+            final Throwable err = botErr != null ? botErr : lastErr;
+            final boolean bot = botErr != null;
             ui(() -> { setParsing(false, "");
                        showFailure(url, friendly(err == null ? null : err.getMessage()), bot); });
         });
@@ -698,7 +705,7 @@ public class MainActivity extends Activity {
         metaView.setText(msg); metaView.setTextColor(danger);
         formatsBox.removeAllViews();
         boolean yt = url.contains("youtube.com") || url.contains("youtu.be");
-        if (yt && botBlocked) {
+        if (yt && (botBlocked || hasYtLogin())) {
             Button login = btn(hasYtLogin()
                     ? t("重新登录 YouTube 后下载", "Sign in to YouTube again")
                     : t("登录 YouTube 后下载", "Sign in to YouTube to download"), true);
@@ -730,8 +737,6 @@ public class MainActivity extends Activity {
     String friendly(String m) {
         if (m == null) return t("解析失败，换个链接试试", "Parse failed, try another link");
         String s = m.toLowerCase();
-        if (s.contains("parse timeout") || s.contains("timed out") || s.contains("timeout"))
-            return t("连接超时，检查网络后重试", "Timed out — check network and retry");
         if (s.contains("sign in to confirm") || s.contains("not a bot") || s.contains("captcha"))
             return t("YouTube 要确认不是机器人，登录一次就能下载",
                     "YouTube wants to confirm you're not a bot. Sign in once below to download");
@@ -750,8 +755,9 @@ public class MainActivity extends Activity {
             return t("链接无效或内容不存在", "Invalid link or content not found");
         if (s.contains("403") || s.contains("forbidden"))
             return t("站点拒绝了这次请求，稍后再试", "Site refused this request — try again later");
-        if (s.contains("network") || s.contains("unable to download")
-                || s.contains("connection") || s.contains("name or service")
+        if (s.contains("parse timeout") || s.contains("timed out") || s.contains("timeout"))
+            return t("连接超时，检查网络后重试", "Timed out — check network and retry");
+        if (s.contains("network") || s.contains("connection") || s.contains("name or service")
                 || s.contains("ssl") || s.contains("eof occurred"))
             return t("网络不通，检查网络后重试", "Network error — check connection and retry");
         String one = m.replaceAll("\\s+", " ").trim();
@@ -909,7 +915,6 @@ public class MainActivity extends Activity {
                         && hasYtLogin())
                     req.addOption("--cookies", ytCookieFile().getAbsolutePath());
                 req.addOption("--no-playlist");
-                req.addOption("-4");
                 req.addOption("--socket-timeout", "20");
                 req.addOption("-f", tk.format);
                 req.addOption("-o", new File(outDir(), "%(title).70s.%(ext)s").getAbsolutePath());
@@ -1068,18 +1073,35 @@ public class MainActivity extends Activity {
 
     // ---------- YouTube in-app sign-in (only when bot-blocked) ----------
     File ytCookieFile() { return new File(getFilesDir(), "yt-login-cookies.txt"); }
+    // Single source of truth for sign-in state: the persisted cookie file in
+    // the app's private files dir (survives restart and overwrite install).
+    // Row label, dialog and engine all read this one check.
     boolean hasYtLogin() {
-        try { File f = ytCookieFile(); return f.exists() && f.length() > 50; }
-        catch (Throwable e) { return false; }
+        try {
+            File f = ytCookieFile();
+            if (!f.exists() || f.length() <= 50) return false;
+            String body = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
+            boolean ok = body.contains("\tSID\t") || body.contains("\tLOGIN_INFO\t")
+                    || body.contains("\t__Secure-3PSID\t");
+            if (!ok) { f.delete(); return false; } // stale/invalid: don't pretend
+            return true;
+        } catch (Throwable e) { return false; }
+    }
+    String ytLoginLabel() {
+        return hasYtLogin() ? t("已登录", "Signed in") : t("未登录", "Not signed in");
+    }
+    void refreshYtLoginRow() {
+        if (ytLoginValue != null) ytLoginValue.setText(ytLoginLabel());
     }
     void ytLoginRow() {
+        refreshYtLoginRow();
         if (!hasYtLogin()) { openYtLogin(""); return; }
         new AlertDialog.Builder(this)
             .setTitle(t("YouTube 登录", "YouTube sign-in"))
             .setMessage(t("已登录，下载被拦时自动用。清除后下次被拦要再登一次",
                     "Signed in. Clearing means signing in again next time"))
             .setPositiveButton(t("清除登录", "Clear sign-in"), (d, w) -> {
-                clearYtLogin(); rebuild();
+                clearYtLogin(); refreshYtLoginRow(); rebuild();
                 setStatus(t("已清除登录", "Sign-in cleared"), sub);
             })
             .setNegativeButton(t("取消", "Cancel"), null)
@@ -1160,7 +1182,9 @@ public class MainActivity extends Activity {
             StringBuilder sb = new StringBuilder("# Netscape HTTP Cookie File\n");
             java.util.Set<String> seen = new java.util.HashSet<>();
             boolean hasSid = false;
-            long exp = System.currentTimeMillis() / 1000 + 180L * 24 * 3600;
+            // Permanent sign-in: far-future expiry, never auto-cleared.
+            // Only the user's own 清除登录 removes it.
+            long exp = System.currentTimeMillis() / 1000 + 3650L * 24 * 3600;
             for (String[] site : sites) {
                 String raw = cm.getCookie(site[0]);
                 if (raw == null) continue;
@@ -1186,6 +1210,13 @@ public class MainActivity extends Activity {
         } catch (Throwable e) { return false; }
     }
     void finishYtLogin() {
+        refreshYtLoginRow();
+        if (loginReturnUrl.isEmpty() && (currentUrl == null || !currentUrl.startsWith("http"))) {
+            showPage(settingsPage); // came from settings: go back, row now 已登录
+            setStatus(t("已登录，下次被拦自动用，不用重复登录",
+                    "Signed in. It will be used automatically"), sub);
+            return;
+        }
         showPage(homePage);
         setStatus(t("已登录，正在重新解析…", "Signed in, parsing again…"), sub);
         String u = !loginReturnUrl.isEmpty() ? loginReturnUrl : currentUrl;
