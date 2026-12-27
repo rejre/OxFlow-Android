@@ -12,6 +12,8 @@ import android.database.Cursor;
 import android.text.*;
 import android.view.*;
 import android.widget.*;
+import android.webkit.*;
+import android.net.http.SslError;
 import com.yausername.youtubedl_android.*;
 import com.yausername.youtubedl_android.mapper.*;
 import com.yausername.ffmpeg.FFmpeg;
@@ -21,7 +23,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.0.5 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.0.7 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -51,7 +53,8 @@ public class MainActivity extends Activity {
             default: return t("最高", "Best");
         }
     }
-    View homePage, historyPage, settingsPage;
+    View homePage, historyPage, settingsPage, loginPage;
+    WebView loginWeb; String loginReturnUrl = "";
     VideoInfo info; String currentUrl = ""; String parseClient = null;
     // YouTube bot-check rotation: clients that answer without login when
     // the default chain is refused (verified 2026-12-28 on Shorts link).
@@ -168,10 +171,13 @@ public class MainActivity extends Activity {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(bg);
         homePage = buildHome(); historyPage = buildHistory(); settingsPage = buildSettings();
+        loginPage = buildLogin();
         frame.addView(homePage, new FrameLayout.LayoutParams(-1, -1));
         frame.addView(historyPage, new FrameLayout.LayoutParams(-1, -1));
         frame.addView(settingsPage, new FrameLayout.LayoutParams(-1, -1));
+        frame.addView(loginPage, new FrameLayout.LayoutParams(-1, -1));
         historyPage.setVisibility(View.GONE); settingsPage.setVisibility(View.GONE);
+        loginPage.setVisibility(View.GONE);
         setContentView(frame);
         if (info != null) showInfo(info);
         refreshEngineStatus();
@@ -187,6 +193,7 @@ public class MainActivity extends Activity {
         homePage.setVisibility(p == homePage ? View.VISIBLE : View.GONE);
         historyPage.setVisibility(p == historyPage ? View.VISIBLE : View.GONE);
         settingsPage.setVisibility(p == settingsPage ? View.VISIBLE : View.GONE);
+        if (loginPage != null) loginPage.setVisibility(p == loginPage ? View.VISIBLE : View.GONE);
     }
 
     ImageView bullIcon(int sizeDp) {
@@ -424,6 +431,10 @@ public class MainActivity extends Activity {
         g1.addView(settingRow(t("下载目录", "Save to"), saveValue(), v -> chooseDir()));
         g1.addView(divider());
         g1.addView(settingRow(t("更新引擎", "Update engine"), "", v -> updateEngine()));
+        g1.addView(divider());
+        g1.addView(settingRow(t("YouTube 登录", "YouTube sign-in"),
+                hasYtLogin() ? t("已登录", "Signed in") : t("未登录", "Not signed in"),
+                v -> ytLoginRow()));
         col.addView(g1, lp(-1, -2, 8));
 
         col.addView(groupLabel(t("外观", "Appearance")), lp(-1, -2, 22));
@@ -442,7 +453,7 @@ public class MainActivity extends Activity {
 
         col.addView(groupLabel(t("关于", "About")), lp(-1, -2, 22));
         LinearLayout g3 = groupCard();
-        g3.addView(settingRow("OxFlow", "v1.0.5", null));
+        g3.addView(settingRow("OxFlow", "v1.0.7", null));
         col.addView(g3, lp(-1, -2, 8));
         return shell;
     }
@@ -535,7 +546,7 @@ public class MainActivity extends Activity {
         showPage(homePage);
         pool.execute(() -> {
             try {
-                YoutubeDL.getInstance().updateYoutubeDL(this, YoutubeDL.UpdateChannel._STABLE);
+                YoutubeDL.getInstance().updateYoutubeDL(this, YoutubeDL.UpdateChannel._NIGHTLY);
                 ui(() -> setStatus(t("引擎已更新", "Engine updated"), sub));
             } catch (Throwable e) {
                 ui(() -> setStatus(t("更新失败，继续使用", "Update failed, keep using current"), danger));
@@ -583,7 +594,7 @@ public class MainActivity extends Activity {
                 long last = sp.getLong("engineUpdatedAt", 0);
                 if (System.currentTimeMillis() - last > 24L * 3600 * 1000) {
                     try {
-                        YoutubeDL.getInstance().updateYoutubeDL(this, YoutubeDL.UpdateChannel._STABLE);
+                        YoutubeDL.getInstance().updateYoutubeDL(this, YoutubeDL.UpdateChannel._NIGHTLY);
                         sp.edit().putLong("engineUpdatedAt", System.currentTimeMillis()).apply();
                     } catch (Throwable ignored) {}
                 }
@@ -639,7 +650,10 @@ public class MainActivity extends Activity {
                 }
                 try {
                     YoutubeDLRequest req = new YoutubeDLRequest(url);
+                    if (yt && hasYtLogin())
+                        req.addOption("--cookies", ytCookieFile().getAbsolutePath());
                     req.addOption("--no-playlist");
+                    req.addOption("-4");
                     req.addOption("--socket-timeout", "12");
                     req.addOption("--retries", "1");
                     req.addOption("--extractor-retries", "1");
@@ -669,15 +683,32 @@ public class MainActivity extends Activity {
                 }
             }
             final Throwable err = lastErr;
+            String em2 = err == null || err.getMessage() == null ? ""
+                    : err.getMessage().toLowerCase();
+            final boolean bot = em2.contains("sign in to confirm")
+                    || em2.contains("not a bot") || em2.contains("captcha");
             ui(() -> { setParsing(false, "");
-                       showFailure(url, friendly(err == null ? null : err.getMessage())); });
+                       showFailure(url, friendly(err == null ? null : err.getMessage()), bot); });
         });
     }
-    void showFailure(String url, String msg) {
+    void showFailure(String url, String msg) { showFailure(url, msg, false); }
+    void showFailure(String url, String msg, boolean botBlocked) {
         resultBox.setVisibility(View.VISIBLE);
         titleView.setText(t("解析失败", "Parse failed"));
         metaView.setText(msg); metaView.setTextColor(danger);
         formatsBox.removeAllViews();
+        boolean yt = url.contains("youtube.com") || url.contains("youtu.be");
+        if (yt && botBlocked) {
+            Button login = btn(hasYtLogin()
+                    ? t("重新登录 YouTube 后下载", "Sign in to YouTube again")
+                    : t("登录 YouTube 后下载", "Sign in to YouTube to download"), true);
+            login.setTextSize(16);
+            login.setOnClickListener(v -> openYtLogin(url));
+            formatsBox.addView(login, lp(-1, dp(54), 4));
+            TextView note = tv(t("只在被拦时登一次，之后记住。账号只在你手机里，不上传",
+                    "One sign-in, remembered. Your account stays on this phone"), 13, sub, false);
+            formatsBox.addView(note, lp(-1, -2, 6));
+        }
         if (url.startsWith("http")) {
             Button open = btn(t("在浏览器打开", "Open in browser"), false);
             open.setOnClickListener(v -> {
@@ -702,8 +733,8 @@ public class MainActivity extends Activity {
         if (s.contains("parse timeout") || s.contains("timed out") || s.contains("timeout"))
             return t("连接超时，检查网络后重试", "Timed out — check network and retry");
         if (s.contains("sign in to confirm") || s.contains("not a bot") || s.contains("captcha"))
-            return t("站点验证拦截：当前网络出口被站点标记，已自动换方式重试仍失败。关掉代理/出口节点或换个网络再试",
-                    "Site verification: this network exit is flagged; every retry was blocked. Turn off the proxy/exit node or try another network");
+            return t("YouTube 要确认不是机器人，登录一次就能下载",
+                    "YouTube wants to confirm you're not a bot. Sign in once below to download");
         if (s.contains("private video") || s.contains("this video is private"))
             return t("这是私密视频，无法下载", "This is a private video");
         if (s.contains("age") && (s.contains("confirm") || s.contains("restrict")))
@@ -874,7 +905,11 @@ public class MainActivity extends Activity {
             try {
                 if ("direct".equals(tk.format)) { downloadDirect(tk); return; }
                 YoutubeDLRequest req = new YoutubeDLRequest(tk.url);
+                if ((tk.url.contains("youtube.com") || tk.url.contains("youtu.be"))
+                        && hasYtLogin())
+                    req.addOption("--cookies", ytCookieFile().getAbsolutePath());
                 req.addOption("--no-playlist");
+                req.addOption("-4");
                 req.addOption("--socket-timeout", "20");
                 req.addOption("-f", tk.format);
                 req.addOption("-o", new File(outDir(), "%(title).70s.%(ext)s").getAbsolutePath());
@@ -1029,6 +1064,135 @@ public class MainActivity extends Activity {
         }
         Notification n = nb.build();
         nm.notify(tk.id, n);
+    }
+
+    // ---------- YouTube in-app sign-in (only when bot-blocked) ----------
+    File ytCookieFile() { return new File(getFilesDir(), "yt-login-cookies.txt"); }
+    boolean hasYtLogin() {
+        try { File f = ytCookieFile(); return f.exists() && f.length() > 50; }
+        catch (Throwable e) { return false; }
+    }
+    void ytLoginRow() {
+        if (!hasYtLogin()) { openYtLogin(""); return; }
+        new AlertDialog.Builder(this)
+            .setTitle(t("YouTube 登录", "YouTube sign-in"))
+            .setMessage(t("已登录，下载被拦时自动用。清除后下次被拦要再登一次",
+                    "Signed in. Clearing means signing in again next time"))
+            .setPositiveButton(t("清除登录", "Clear sign-in"), (d, w) -> {
+                clearYtLogin(); rebuild();
+                setStatus(t("已清除登录", "Sign-in cleared"), sub);
+            })
+            .setNegativeButton(t("取消", "Cancel"), null)
+            .show();
+    }
+    void clearYtLogin() {
+        try { ytCookieFile().delete(); } catch (Throwable ignored) {}
+        try {
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            cm.removeAllCookies(null); cm.flush();
+        } catch (Throwable ignored) {}
+    }
+    View buildLogin() {
+        LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(bg);
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(16), dp(14), dp(16), dp(4));
+        TextView back = iconBtn("\u2190"); back.setOnClickListener(v -> showPage(homePage));
+        top.addView(back);
+        TextView nm = tv(t("登录 YouTube", "Sign in to YouTube"), 19, ink, true);
+        LinearLayout.LayoutParams nmp = new LinearLayout.LayoutParams(-2, -2); nmp.leftMargin = dp(10);
+        top.addView(nm, nmp);
+        shell.addView(top);
+        TextView hint = tv(t("用你自己的账号登录，密码只输给 YouTube，软件不经手、不上传",
+                "Sign in with your own account. Your password goes only to YouTube"),
+                13, sub, false);
+        hint.setPadding(dp(22), dp(4), dp(22), dp(8));
+        shell.addView(hint);
+        loginWeb = new WebView(this);
+        WebSettings ws = loginWeb.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        // Chrome mobile UA: Google refuses sign-in from plain WebView UAs.
+        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 14; Pixel 8) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
+        android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(loginWeb, true);
+        loginWeb.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                try { android.webkit.CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+                if (url != null && (url.contains("youtube.com") || url.contains("youtu.be"))
+                        && saveYtCookies()) finishYtLogin();
+            }
+        });
+        shell.addView(loginWeb, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setPadding(dp(22), dp(10), dp(22), dp(22));
+        Button done = btn(t("登录好了", "I'm signed in"), true); done.setTextSize(16);
+        done.setOnClickListener(v -> {
+            if (saveYtCookies()) finishYtLogin();
+            else setStatus(t("还没登录完成，登完再点", "Sign-in not finished yet"), danger);
+        });
+        bottom.addView(done, new LinearLayout.LayoutParams(-1, dp(54)));
+        shell.addView(bottom);
+        return shell;
+    }
+    void openYtLogin(String returnUrl) {
+        loginReturnUrl = returnUrl == null ? "" : returnUrl;
+        showPage(loginPage);
+        try {
+            loginWeb.loadUrl("https://accounts.google.com/ServiceLogin?service=youtube"
+                    + "&continue=https%3A%2F%2Fwww.youtube.com%2F");
+        } catch (Throwable e) {
+            showPage(homePage);
+            setStatus(t("打不开登录页，检查网络", "Can't open sign-in page"), danger);
+        }
+    }
+    /** Copy the WebView's YouTube/Google cookies to a private file for the engine. */
+    boolean saveYtCookies() {
+        try {
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            String[][] sites = {
+                {"https://www.youtube.com", ".youtube.com"},
+                {"https://m.youtube.com", ".youtube.com"},
+                {"https://accounts.google.com", ".google.com"},
+                {"https://www.google.com", ".google.com"}};
+            StringBuilder sb = new StringBuilder("# Netscape HTTP Cookie File\n");
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            boolean hasSid = false;
+            long exp = System.currentTimeMillis() / 1000 + 180L * 24 * 3600;
+            for (String[] site : sites) {
+                String raw = cm.getCookie(site[0]);
+                if (raw == null) continue;
+                for (String pair : raw.split(";")) {
+                    String kv = pair.trim();
+                    int eq = kv.indexOf('=');
+                    if (eq <= 0) continue;
+                    String name = kv.substring(0, eq).trim();
+                    String val = kv.substring(eq + 1).trim();
+                    if (name.isEmpty() || val.isEmpty()) continue;
+                    if (name.equals("SID") || name.equals("LOGIN_INFO")
+                            || name.equals("__Secure-3PSID")) hasSid = true;
+                    if (!seen.add(site[1] + "|" + name)) continue;
+                    sb.append(site[1]).append("\tTRUE\t/\tTRUE\t").append(exp)
+                      .append("\t").append(name).append("\t").append(val).append("\n");
+                }
+            }
+            if (!hasSid) return false;
+            try (FileOutputStream out = new FileOutputStream(ytCookieFile())) {
+                out.write(sb.toString().getBytes("UTF-8"));
+            }
+            return hasYtLogin();
+        } catch (Throwable e) { return false; }
+    }
+    void finishYtLogin() {
+        showPage(homePage);
+        setStatus(t("已登录，正在重新解析…", "Signed in, parsing again…"), sub);
+        String u = !loginReturnUrl.isEmpty() ? loginReturnUrl : currentUrl;
+        if (u != null && u.startsWith("http")) {
+            urlBox.setText(u);
+            parse();
+        }
     }
     void addHistory(String s) {
         String h = sp.getString("history", "");
