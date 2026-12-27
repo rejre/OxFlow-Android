@@ -7,6 +7,8 @@ import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
+import android.provider.DocumentsContract;
+import android.database.Cursor;
 import android.text.*;
 import android.view.*;
 import android.widget.*;
@@ -19,7 +21,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.0.3 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.0.4 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -32,7 +34,23 @@ public class MainActivity extends Activity {
     TextView status, titleView, metaView, clearBtn;
     ProgressBar spinner;
     Button parseBtn;
-    LinearLayout resultBox, formatsBox, queueBox, queueHead, historyBox;
+    LinearLayout resultBox, formatsBox, queueBox, queueHead, historyBox, fmtRow;
+    Button downloadBtn;
+    static final int[] FMT_CAPS = {0, 1080, 720, 480, -1}; // 0=best, -1=audio
+    int homeFmt() {
+        if (sp.contains("homeFmt")) return sp.getInt("homeFmt", 0);
+        int d = sp.getInt("defFmt", 0); // migrate v1.0.3 default-format pref
+        return d == 1 ? 2 : d == 2 ? 4 : 0;
+    }
+    String fmtLabel(int i) {
+        switch (i) {
+            case 1: return "1080p";
+            case 2: return "720p";
+            case 3: return "480p";
+            case 4: return t("声音 MP3", "MP3");
+            default: return t("最高", "Best");
+        }
+    }
     View homePage, historyPage, settingsPage;
     VideoInfo info; String currentUrl = "";
     ExecutorService pool = Executors.newFixedThreadPool(3);
@@ -42,7 +60,7 @@ public class MainActivity extends Activity {
     int taskSeq = 0;
 
     static class Task {
-        int id; String title, url, format, label; boolean audio;
+        int id; String title, url, format, label; boolean audio; int cap; boolean hlsTried;
         volatile float pct = -1; volatile long eta = -1;
         volatile String state = "queued", msg = "", speed = "";
         TextView rowMeta; ProgressBar bar; Button btn; Uri savedUri;
@@ -72,8 +90,17 @@ public class MainActivity extends Activity {
         }
     }
     static String extractUrl(String s) {
-        for (String p : s.split("\\s+")) if (p.startsWith("http")) return p.trim();
-        return s.trim();
+        for (String p : s.split("\\s+")) if (p.startsWith("http")) return canonical(p.trim());
+        return canonical(s.trim());
+    }
+    static String canonical(String u) {
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:youtu\\.be/|youtube\\.com/(?:watch\\?v=|shorts/|live/))([A-Za-z0-9_-]{6,})")
+                .matcher(u);
+            if (m.find()) return "https://www.youtube.com/watch?v=" + m.group(1);
+        } catch (Throwable ignored) {}
+        return u;
     }
 
     // ---------- palette / drawables (press feedback on everything) ----------
@@ -157,11 +184,54 @@ public class MainActivity extends Activity {
         settingsPage.setVisibility(p == settingsPage ? View.VISIBLE : View.GONE);
     }
 
+    ImageView bullIcon(int sizeDp) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(R.mipmap.ic_launcher);
+        GradientDrawable g = round(0xFFFFFFFF, 10); g.setStroke(dp(1), line);
+        iv.setBackground(g); iv.setClipToOutline(true);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        iv.setContentDescription("OxFlow");
+        return iv;
+    }
+    // swipe right / system back: subpage -> home first; home -> exit
+    float touchX, touchY; boolean swipeTracking;
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        try {
+            boolean onSub = homePage != null && homePage.getVisibility() != View.VISIBLE;
+            if (onSub) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    touchX = e.getX(); touchY = e.getY(); swipeTracking = true;
+                } else if (e.getAction() == MotionEvent.ACTION_MOVE && swipeTracking) {
+                    float dx = e.getX() - touchX, dy = Math.abs(e.getY() - touchY);
+                    if (dx > dp(72) && dx > dy * 1.6f) {
+                        swipeTracking = false;
+                        showPage(homePage);
+                        if (homePage != null) {
+                            homePage.setTranslationX(dp(28)); homePage.setAlpha(0.6f);
+                            homePage.animate().translationX(0).alpha(1f).setDuration(180).start();
+                        }
+                        return true;
+                    }
+                } else if (e.getAction() == MotionEvent.ACTION_UP
+                        || e.getAction() == MotionEvent.ACTION_CANCEL) swipeTracking = false;
+            }
+        } catch (Throwable ignored) {}
+        return super.dispatchTouchEvent(e);
+    }
+    @Override public void onBackPressed() {
+        if (homePage != null && homePage.getVisibility() != View.VISIBLE) showPage(homePage);
+        else super.onBackPressed();
+    }
     View buildHome() {
         LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
         // top icons: history / settings
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(16), dp(14), dp(16), dp(4));
+        top.addView(bullIcon(40));
+        TextView appName = tv("OxFlow", 22, ink, true);
+        LinearLayout.LayoutParams anp = new LinearLayout.LayoutParams(-2, -2); anp.leftMargin = dp(10);
+        top.addView(appName, anp);
         top.addView(new View(this), new LinearLayout.LayoutParams(0, dp(44), 1));
         TextView hist = iconBtn("↺"); hist.setContentDescription(t("历史", "History"));
         hist.setOnClickListener(v -> { renderHistory(); showPage(historyPage); });
@@ -175,11 +245,9 @@ public class MainActivity extends Activity {
 
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(22), dp(28), dp(22), dp(20));
+        col.setPadding(dp(22), dp(18), dp(22), dp(20));
         sv.addView(col);
         shell.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        col.addView(tv("OxFlow", 38, ink, true));
 
         // link box: input + clear + paste inside
         LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER_VERTICAL);
@@ -221,7 +289,12 @@ public class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-2, dp(40)); pp.leftMargin = dp(6);
         box.addView(paste, pp);
-        col.addView(box, lp(-1, -2, 26));
+        col.addView(box, lp(-1, -2, 6));
+
+        // format choice on home, before parsing; remembered
+        fmtRow = new LinearLayout(this);
+        buildFmtRow();
+        col.addView(fmtRow, lp(-1, dp(44), 12));
 
         // status line: spinner + one short line, fixed height so nothing jumps
         LinearLayout stRow = new LinearLayout(this); stRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -263,12 +336,37 @@ public class MainActivity extends Activity {
         return shell;
     }
 
+    void buildFmtRow() {
+        if (fmtRow == null) return;
+        fmtRow.removeAllViews();
+        int sel = homeFmt();
+        for (int i = 0; i < FMT_CAPS.length; i++) {
+            final int idx = i;
+            TextView c = tv(fmtLabel(i), 14, i == sel ? onAccent : ink, i == sel);
+            c.setGravity(Gravity.CENTER); c.setClickable(true); c.setFocusable(true);
+            c.setBackground(i == sel ? pressBg(accent, 999) : outlineBg(999));
+            c.setOnClickListener(v -> {
+                sp.edit().putInt("homeFmt", idx).apply();
+                buildFmtRow();
+                if (info != null && resultBox.getVisibility() == View.VISIBLE) showInfo(info);
+            });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            if (i > 0) cp.leftMargin = dp(8);
+            fmtRow.addView(c, cp);
+        }
+    }
     LinearLayout subPage(String title, View right) {
         LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(16), dp(14), dp(16), dp(4));
         TextView back = iconBtn("←"); back.setOnClickListener(v -> showPage(homePage));
         top.addView(back);
+        LinearLayout.LayoutParams bip = new LinearLayout.LayoutParams(dp(32), dp(32));
+        bip.leftMargin = dp(10);
+        ImageView bull = bullIcon(32); bull.setLayoutParams(bip); top.addView(bull);
+        TextView nm = tv("OxFlow", 17, ink, true);
+        LinearLayout.LayoutParams nmp = new LinearLayout.LayoutParams(-2, -2); nmp.leftMargin = dp(8);
+        top.addView(nm, nmp);
         if (right != null) {
             top.addView(new View(this), new LinearLayout.LayoutParams(0, dp(44), 1));
             top.addView(right);
@@ -318,13 +416,7 @@ public class MainActivity extends Activity {
 
         col.addView(groupLabel(t("下载", "Downloads")), lp(-1, -2, 18));
         LinearLayout g1 = groupCard();
-        g1.addView(settingRow(t("下载目录", "Save to"), saveValue(), v -> {
-            sp.edit().putBoolean("gallery", !sp.getBoolean("gallery", true)).apply(); rebuild();
-        }));
-        g1.addView(divider());
-        g1.addView(settingRow(t("默认格式", "Default format"), formatValue(), v -> {
-            sp.edit().putInt("defFmt", (sp.getInt("defFmt", 0) + 1) % 3).apply(); rebuild();
-        }));
+        g1.addView(settingRow(t("下载目录", "Save to"), saveValue(), v -> chooseDir()));
         g1.addView(divider());
         g1.addView(settingRow(t("更新引擎", "Update engine"), "", v -> updateEngine()));
         col.addView(g1, lp(-1, -2, 8));
@@ -345,7 +437,7 @@ public class MainActivity extends Activity {
 
         col.addView(groupLabel(t("关于", "About")), lp(-1, -2, 22));
         LinearLayout g3 = groupCard();
-        g3.addView(settingRow("OxFlow", "v1.0.3", null));
+        g3.addView(settingRow("OxFlow", "v1.0.4", null));
         col.addView(g3, lp(-1, -2, 8));
         return shell;
     }
@@ -372,14 +464,59 @@ public class MainActivity extends Activity {
         return r;
     }
     String saveValue() {
-        return sp.getBoolean("gallery", true) ? t("相册", "Gallery") : t("下载目录", "Downloads");
+        String name = sp.getString("saveDirName", "");
+        return name.isEmpty() ? t("下载目录/OxFlow", "Download/OxFlow") : name;
     }
-    String formatValue() {
-        switch (sp.getInt("defFmt", 0)) {
-            case 1: return t("720p 以内", "Up to 720p");
-            case 2: return t("只声音 MP3", "Audio MP3");
-            default: return t("最佳画质", "Best quality");
-        }
+    // free choice of save folder (SAF); default is Download/OxFlow
+    void chooseDir() {
+        boolean custom = !sp.getString("saveDirUri", "").isEmpty();
+        String[] items = custom
+            ? new String[]{t("选择文件夹", "Choose folder"), t("恢复默认下载目录", "Reset to Download folder")}
+            : new String[]{t("选择文件夹", "Choose folder")};
+        new AlertDialog.Builder(this)
+            .setTitle(t("下载目录", "Save to"))
+            .setItems(items, (d, w) -> {
+                if (w == 1) {
+                    sp.edit().remove("saveDirUri").remove("saveDirName").apply(); rebuild();
+                } else {
+                    try {
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        startActivityForResult(i, 42);
+                    } catch (Throwable e) {
+                        setStatus(t("打不开文件夹选择", "Can't open folder picker"), danger);
+                        showPage(homePage);
+                    }
+                }
+            }).show();
+    }
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != 42 || res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri tree = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(tree,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Throwable ignored) {}
+        String name = treeName(tree);
+        sp.edit().putString("saveDirUri", tree.toString())
+                 .putString("saveDirName", name).apply();
+        rebuild();
+    }
+    String treeName(Uri tree) {
+        try {
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree,
+                    DocumentsContract.getTreeDocumentId(tree));
+            try (Cursor c = getContentResolver().query(doc,
+                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+            }
+        } catch (Throwable ignored) {}
+        String id = DocumentsContract.getTreeDocumentId(tree);
+        int slash = id.lastIndexOf('/');
+        return slash >= 0 ? id.substring(slash + 1) : id;
     }
     String themeValue() {
         switch (sp.getInt("themeMode", 0)) {
@@ -487,19 +624,31 @@ public class MainActivity extends Activity {
                 return;
             }
             Throwable lastErr = null;
+            String[] clientArgs = {null, "youtube:player_client=visionos,web_safari"};
             for (int attempt = 0; attempt < 2; attempt++) {
                 if (attempt == 1)
-                    ui(() -> setStatus(t("正在重试…", "Retrying…"), sub));
+                    ui(() -> setStatus(t("换个方式重试中…", "Retrying another way…"), sub));
                 try {
                     YoutubeDLRequest req = new YoutubeDLRequest(url);
                     req.addOption("--no-playlist");
-                    req.addOption("--socket-timeout", "20");
-                    req.addOption("--retries", "3");
-                    VideoInfo vi = YoutubeDL.getInstance().getInfo(req);
+                    req.addOption("--socket-timeout", "15");
+                    req.addOption("--retries", "2");
+                    req.addOption("--extractor-retries", "2");
+                    if (clientArgs[attempt] != null)
+                        req.addOption("--extractor-args", clientArgs[attempt]);
+                    Future<VideoInfo> fut = pool.submit(() -> YoutubeDL.getInstance().getInfo(req));
+                    VideoInfo vi;
+                    try { vi = fut.get(45, TimeUnit.SECONDS); }
+                    catch (TimeoutException te) {
+                        fut.cancel(true);
+                        throw new Exception("parse timeout");
+                    }
                     info = vi;
                     ui(() -> { setParsing(false, ""); showInfo(vi); });
                     return;
-                } catch (Throwable e) { lastErr = e; }
+                } catch (Throwable e) {
+                    lastErr = e.getCause() != null && e instanceof ExecutionException ? e.getCause() : e;
+                }
             }
             final Throwable err = lastErr;
             ui(() -> { setParsing(false, "");
@@ -524,14 +673,28 @@ public class MainActivity extends Activity {
     String friendly(String m) {
         if (m == null) return t("解析失败，换个链接试试", "Parse failed, try another link");
         String s = m.toLowerCase();
-        if (s.contains("sign in") || s.contains("login") || s.contains("private")
-                || s.contains("age") || s.contains("members"))
-            return t("这个内容无法下载", "This content can't be downloaded");
-        if (s.contains("not available") || s.contains("removed") || s.contains("404")
-                || s.contains("unsupported url") || s.contains("no video"))
+        if (s.contains("parse timeout") || s.contains("timed out") || s.contains("timeout"))
+            return t("连接超时，检查网络后重试", "Timed out — check network and retry");
+        if (s.contains("sign in to confirm") || s.contains("not a bot") || s.contains("captcha"))
+            return t("站点要求验证，换个网络或稍后再试", "Site asked for verification — try another network or later");
+        if (s.contains("private video") || s.contains("this video is private"))
+            return t("这是私密视频，无法下载", "This is a private video");
+        if (s.contains("age") && (s.contains("confirm") || s.contains("restrict")))
+            return t("年龄限制内容，无法下载", "Age-restricted content");
+        if (s.contains("members-only") || s.contains("join this channel"))
+            return t("会员专属内容，无法下载", "Members-only content");
+        if (s.contains("not available in your country") || s.contains("blocked it in your country")
+                || s.contains("geo") || s.contains("region"))
+            return t("该内容在当前地区不可用", "Not available in your region");
+        if (s.contains("video unavailable") || s.contains("removed") || s.contains("404")
+                || s.contains("unsupported url") || s.contains("no video")
+                || s.contains("does not exist"))
             return t("链接无效或内容不存在", "Invalid link or content not found");
-        if (s.contains("network") || s.contains("timed out") || s.contains("unable to download")
-                || s.contains("connection"))
+        if (s.contains("403") || s.contains("forbidden"))
+            return t("站点拒绝了这次请求，稍后再试", "Site refused this request — try again later");
+        if (s.contains("network") || s.contains("unable to download")
+                || s.contains("connection") || s.contains("name or service")
+                || s.contains("ssl") || s.contains("eof occurred"))
             return t("网络不通，检查网络后重试", "Network error — check connection and retry");
         String one = m.replaceAll("\\s+", " ").trim();
         return one.length() > 160 ? one.substring(0, 160) : one;
@@ -556,33 +719,36 @@ public class MainActivity extends Activity {
                 if (old == null || f.getTbr() > old.getTbr()) byH.put(f.getHeight(), f);
             }
         }
-        int def = sp.getInt("defFmt", 0);
-        if (byH.isEmpty()) {
-            Button d = btn(t("下载视频", "Download video"), def != 2);
-            d.setOnClickListener(v -> startDownload(title, "bestvideo+bestaudio/best", false,
-                    t("最佳画质", "Best")));
-            formatsBox.addView(d, lp(-1, dp(52), 4));
+        int sel = homeFmt();
+        boolean audio = FMT_CAPS[sel] < 0;
+        String format, label;
+        boolean yt = currentUrl.contains("youtube.com") || currentUrl.contains("youtu.be");
+        if (audio) {
+            format = yt ? "bestaudio[protocol*=m3u8]/bestaudio/best" : "bestaudio/best";
+            label = "MP3";
+        } else if (byH.isEmpty()) {
+            int cap = FMT_CAPS[sel];
+            format = cap == 0 ? "bestvideo[protocol*=m3u8]+bestaudio[protocol*=m3u8]/bestvideo+bestaudio/best"
+                    : "bestvideo[protocol*=m3u8][height<=" + cap + "]+bestaudio[protocol*=m3u8]"
+                      + "/bestvideo[height<=" + cap + "]+bestaudio/best[height<=" + cap + "]/best";
+            label = fmtLabel(sel);
         } else {
-            boolean first = true;
-            for (Map.Entry<Integer, VideoFormat> e : byH.entrySet()) {
-                VideoFormat f = e.getValue();
-                String label = e.getKey() + "p" + (f.getFps() > 30 ? f.getFps() : "")
-                    + (f.getFileSize() > 0 ? " · " + fmtSize(f.getFileSize()) : "");
-                boolean primary = def == 0 ? first : def == 1 && e.getKey() <= 720 && first720(byH, e.getKey());
-                Button d = btn(label, primary);
-                String fid = f.getFormatId();
-                d.setOnClickListener(v -> startDownload(title, fid + "+bestaudio/best", false, label));
-                formatsBox.addView(d, lp(-1, dp(50), first ? 4 : 8));
-                first = false;
-            }
+            int cap = FMT_CAPS[sel], pick = -1;
+            for (int h : byH.keySet()) if (cap == 0 || h <= cap) { pick = h; break; }
+            if (pick < 0) for (int h : byH.keySet()) pick = h; // all above cap: smallest
+            VideoFormat f = byH.get(pick);
+            format = yt ? "bestvideo[protocol*=m3u8][height<=" + pick + "]+bestaudio[protocol*=m3u8]"
+                          + "/" + f.getFormatId() + "+bestaudio/best"
+                        : f.getFormatId() + "+bestaudio/best";
+            label = pick + "p" + (f.getFps() > 30 ? f.getFps() : "")
+                    + (f.getFileSize() > 0 ? " \u00b7 " + fmtSize(f.getFileSize()) : "");
         }
-        Button a = btn(t("只下载声音 MP3", "Audio only MP3"), def == 2);
-        a.setOnClickListener(v -> startDownload(title, "bestaudio/best", true, "MP3"));
-        formatsBox.addView(a, lp(-1, dp(52), 8));
-    }
-    boolean first720(TreeMap<Integer, VideoFormat> byH, int h) {
-        for (int k : byH.keySet()) if (k <= 720) return k == h;
-        return false;
+        final String dlFormat = format, dlLabel = label;
+        downloadBtn = btn(t("下载 ", "Download ") + label, true);
+        downloadBtn.setTextSize(16);
+        final int dlCap = FMT_CAPS[sel];
+        downloadBtn.setOnClickListener(v -> startDownload(title, dlFormat, audio, dlLabel, dlCap));
+        formatsBox.addView(downloadBtn, lp(-1, dp(54), 4));
     }
     static String fmtDur(int s) {
         return s >= 3600 ? (s / 3600) + ":" + String.format("%02d:%02d", s % 3600 / 60, s % 60)
@@ -599,10 +765,10 @@ public class MainActivity extends Activity {
         File d = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "OxFlow");
         d.mkdirs(); return d;
     }
-    void startDownload(String title, String format, boolean audio, String label) {
+    void startDownload(String title, String format, boolean audio, String label, int cap) {
         askNotify();
         Task tk = new Task(); tk.id = ++taskSeq; tk.title = title; tk.url = currentUrl;
-        tk.format = format; tk.audio = audio; tk.label = label;
+        tk.format = format; tk.audio = audio; tk.label = label; tk.cap = cap;
         tasks.add(0, tk); addTaskRow(tk); runTask(tk);
         setStatus(t("开始下载", "Downloading"), sub);
     }
@@ -703,6 +869,17 @@ public class MainActivity extends Activity {
                 refreshRow(tk);
             } catch (Throwable e) {
                 if ("paused".equals(tk.state)) { refreshRow(tk); return; }
+                String em = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+                if (!tk.hlsTried && (em.contains("403") || em.contains("forbidden")
+                        || em.contains("unable to download"))) {
+                    tk.hlsTried = true;
+                    int cap = tk.cap > 0 ? tk.cap : 2160;
+                    tk.format = tk.audio ? "bestaudio[protocol*=m3u8]/bestaudio/best"
+                        : "bestvideo[protocol*=m3u8][height<=" + cap + "]+bestaudio[protocol*=m3u8]"
+                          + "/bestvideo[height<=" + cap + "]+bestaudio/best";
+                    tk.msg = t("换个方式重试中…", "Retrying another way…");
+                    refreshRow(tk); runTask(tk); return;
+                }
                 tk.state = "failed"; tk.msg = friendly(e.getMessage()); refreshRow(tk);
             }
         });
@@ -742,39 +919,63 @@ public class MainActivity extends Activity {
     }
     void finishTask(Task tk, File f) throws Exception {
         if (f == null || !f.exists()) throw new Exception(t("没找到下载文件", "Downloaded file not found"));
-        boolean gallery = sp.getBoolean("gallery", true);
         String mime = tk.audio ? "audio/mpeg"
                 : (f.getName().endsWith(".mp4") ? "video/mp4" : "application/octet-stream");
-        ContentValues cv = new ContentValues();
-        cv.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
-        cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-        cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
-               (gallery ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_DOWNLOADS) + "/OxFlow");
-        Uri uri = getContentResolver().insert(
-            gallery ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                    : MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-        if (uri != null) {
-            try (InputStream in = new FileInputStream(f);
-                 OutputStream out = getContentResolver().openOutputStream(uri)) {
-                byte[] buf = new byte[65536]; int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            }
-            tk.savedUri = uri; f.delete();
+        Uri uri = null; String savedWhere = null; boolean fellBack = false;
+        String treeStr = sp.getString("saveDirUri", "");
+        if (!treeStr.isEmpty()) {
+            try {
+                Uri tree = Uri.parse(treeStr);
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree,
+                        DocumentsContract.getTreeDocumentId(tree));
+                uri = DocumentsContract.createDocument(getContentResolver(), parent, mime, f.getName());
+                if (uri == null) throw new IOException("createDocument null");
+                copyTo(f, uri);
+                savedWhere = sp.getString("saveDirName", t("所选目录", "chosen folder"));
+            } catch (Throwable e) { uri = null; fellBack = true; }
         }
+        if (uri == null) {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                   Environment.DIRECTORY_DOWNLOADS + "/OxFlow");
+            uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri != null) { copyTo(f, uri); savedWhere = t("下载目录/OxFlow", "Download/OxFlow"); }
+        }
+        if (uri != null) { tk.savedUri = uri; f.delete(); }
         tk.state = "done"; tk.pct = 100;
-        tk.msg = gallery ? t("已存相册", "Saved to Gallery") : t("已存下载目录", "Saved to Downloads");
+        tk.msg = savedWhere == null ? t("已下载", "Downloaded")
+                : t("已存 ", "Saved to ") + savedWhere
+                  + (fellBack ? t("（所选目录不可用）", " (chosen folder unavailable)") : "");
         addHistory(tk.title + " · " + tk.label);
         refreshRow(tk); notifyDone(tk);
+    }
+    void copyTo(File f, Uri uri) throws Exception {
+        try (InputStream in = new FileInputStream(f);
+             OutputStream out = getContentResolver().openOutputStream(uri)) {
+            if (out == null) throw new IOException("no output stream");
+            byte[] buf = new byte[65536]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
     }
     void notifyDone(Task tk) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26)
             nm.createNotificationChannel(new NotificationChannel(
                     "dl", "OxFlow", NotificationManager.IMPORTANCE_DEFAULT));
-        Notification n = new Notification.Builder(this, "dl")
+        Notification.Builder nb = new Notification.Builder(this, "dl")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(t("下载完成", "Download complete"))
-            .setContentText(tk.title).setAutoCancel(true).build();
+            .setContentText(tk.title).setAutoCancel(true);
+        if (tk.savedUri != null) {
+            Intent open = new Intent(Intent.ACTION_VIEW);
+            open.setDataAndType(tk.savedUri, tk.audio ? "audio/*" : "video/*");
+            open.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            nb.setContentIntent(PendingIntent.getActivity(this, tk.id, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        }
+        Notification n = nb.build();
         nm.notify(tk.id, n);
     }
     void addHistory(String s) {
