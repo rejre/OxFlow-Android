@@ -23,7 +23,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.0.7 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.0.9 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -37,6 +37,8 @@ public class MainActivity extends Activity {
     ProgressBar spinner;
     Button parseBtn;
     LinearLayout resultBox, formatsBox, queueBox, queueHead, historyBox, fmtRow;
+    TextView queueClearBtn, queueHint;
+    String actualTier = "";
     Button downloadBtn;
     static final int[] FMT_CAPS = {0, 1080, 720, 480, -1}; // 0=best, -1=audio
     int homeFmt() {
@@ -76,6 +78,7 @@ public class MainActivity extends Activity {
         volatile float pct = -1; volatile long eta = -1;
         volatile String state = "queued", msg = "", speed = "";
         TextView rowMeta; ProgressBar bar; Button btn; Uri savedUri;
+        View rowWrap; volatile boolean removed; String sizeLabel = "";
     }
 
     String t(String zh, String e) { return en ? e : zh; }
@@ -250,9 +253,13 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams anp = new LinearLayout.LayoutParams(-2, -2); anp.leftMargin = dp(10);
         top.addView(appName, anp);
         top.addView(new View(this), new LinearLayout.LayoutParams(0, dp(44), 1));
-        TextView hist = iconBtn("↺"); hist.setContentDescription(t("历史", "History"));
+        TextView hist = tv(t("历史", "History"), 14, ink, true);
+        hist.setGravity(Gravity.CENTER); hist.setClickable(true); hist.setFocusable(true);
+        hist.setBackground(pressBg(dark ? 0xFF1A212C : 0xFFEDF1F6, 999));
+        hist.setPadding(dp(16), 0, dp(16), 0);
+        hist.setContentDescription(t("历史记录", "History"));
         hist.setOnClickListener(v -> { renderHistory(); showPage(historyPage); });
-        top.addView(hist);
+        top.addView(hist, new LinearLayout.LayoutParams(-2, dp(44)));
         TextView gear = iconBtn("⚙"); gear.setContentDescription(t("设置", "Settings"));
         LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(dp(44), dp(44)); gp.leftMargin = dp(10);
         gear.setLayoutParams(gp);
@@ -280,11 +287,15 @@ public class MainActivity extends Activity {
         clearBtn = tv("✕", 15, sub, false); clearBtn.setGravity(Gravity.CENTER);
         clearBtn.setClickable(true); clearBtn.setBackground(pressBg(dark ? 0xFF232D3A : 0xFFEDF1F6, 999));
         clearBtn.setVisibility(View.GONE);
-        clearBtn.setOnClickListener(v -> urlBox.setText(""));
+        clearBtn.setOnClickListener(v -> { urlBox.setText(""); hideResult(); });
         box.addView(clearBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
         urlBox.addTextChangedListener(new TextWatcher() {
             public void afterTextChanged(Editable s) {
                 clearBtn.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
+                String txt = s.toString().trim();
+                if (resultBox != null && resultBox.getVisibility() == View.VISIBLE
+                        && (txt.isEmpty() || !extractUrl(txt).equals(currentUrl)))
+                    hideResult();
             }
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -298,6 +309,7 @@ public class MainActivity extends Activity {
             if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
                 CharSequence s = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
                 if (s != null && s.length() > 0) {
+                    hideResult();
                     urlBox.setText(extractUrl(s.toString()));
                     urlBox.setSelection(urlBox.getText().length());
                     setStatus("", sub);
@@ -325,7 +337,7 @@ public class MainActivity extends Activity {
         // result: title + meta + quality/audio choices (no cover image)
         resultBox = new LinearLayout(this); resultBox.setOrientation(LinearLayout.VERTICAL);
         resultBox.setVisibility(View.GONE);
-        titleView = tv("", 17, ink, true); titleView.setMaxLines(3);
+        titleView = tv("", 16, ink, true); titleView.setMaxLines(2);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         resultBox.addView(titleView);
         metaView = tv("", 13, sub, false);
@@ -335,10 +347,22 @@ public class MainActivity extends Activity {
         col.addView(resultBox, lp(-1, -2, 8));
 
         // queue (only when there are tasks)
-        queueHead = new LinearLayout(this);
+        queueHead = new LinearLayout(this); queueHead.setGravity(Gravity.CENTER_VERTICAL);
         queueHead.addView(tv(t("下载队列", "Downloads"), 16, ink, true));
+        queueHead.addView(new View(this), new LinearLayout.LayoutParams(0, dp(40), 1));
+        queueClearBtn = tv(t("清空", "Clear"), 14, accent, true);
+        queueClearBtn.setGravity(Gravity.CENTER); queueClearBtn.setClickable(true);
+        queueClearBtn.setBackground(pressBg(dark ? 0xFF1D2C3E : 0xFFE3EDF6, 999));
+        queueClearBtn.setPadding(dp(16), 0, dp(16), 0);
+        queueClearBtn.setContentDescription(t("清空已完成和失败记录", "Clear finished records"));
+        queueClearBtn.setOnClickListener(v -> confirmClearQueue());
+        queueHead.addView(queueClearBtn, new LinearLayout.LayoutParams(-2, dp(40)));
         queueHead.setVisibility(tasks.isEmpty() ? View.GONE : View.VISIBLE);
         col.addView(queueHead, lp(-1, -2, 26));
+        queueHint = tv(t("左划删除记录 · 删除记录不删已下载文件",
+                "Swipe left to delete a record · files are kept"), 12, sub, false);
+        queueHint.setVisibility(tasks.isEmpty() ? View.GONE : View.VISIBLE);
+        col.addView(queueHint, lp(-1, -2, 2));
         queueBox = new LinearLayout(this); queueBox.setOrientation(LinearLayout.VERTICAL);
         col.addView(queueBox, lp(-1, -2, 8));
         for (Task tk : tasks) addTaskRow(tk);
@@ -353,16 +377,40 @@ public class MainActivity extends Activity {
         return shell;
     }
 
+    /** One strongest action per screen: download when a result is shown,
+     *  parse otherwise. */
+    void setParsePrimary(boolean primary) {
+        if (parseBtn == null) return;
+        parseBtn.setBackground(primary ? pressBg(accent, 14) : outlineBg(14));
+        parseBtn.setTextColor(primary ? onAccent : ink);
+    }
+    void hideResult() {
+        actualTier = "";
+        if (resultBox != null) resultBox.setVisibility(View.GONE);
+        setParsePrimary(true);
+        buildFmtRow();
+    }
+    /** Strip hashtag spam so titles read once, short. */
+    static String cleanTitle(String title) {
+        if (title == null) return "";
+        String c = title.replaceAll("#[^\\s#]+", " ").replaceAll("\\s+", " ").trim();
+        return c.isEmpty() ? title.trim() : c;
+    }
     void buildFmtRow() {
         if (fmtRow == null) return;
         fmtRow.removeAllViews();
         int sel = homeFmt();
         for (int i = 0; i < FMT_CAPS.length; i++) {
             final int idx = i;
-            TextView c = tv(fmtLabel(i), 14, i == sel ? onAccent : ink, i == sel);
+            String capText = (i == sel && !actualTier.isEmpty())
+                    ? fmtLabel(i) + "·" + actualTier : fmtLabel(i);
+            TextView c = tv(capText, capText.length() > 6 ? 12 : 14,
+                    i == sel ? onAccent : ink, i == sel);
+            c.setSingleLine(true);
             c.setGravity(Gravity.CENTER); c.setClickable(true); c.setFocusable(true);
             c.setBackground(i == sel ? pressBg(accent, 999) : outlineBg(999));
             c.setOnClickListener(v -> {
+                actualTier = "";
                 sp.edit().putInt("homeFmt", idx).apply();
                 buildFmtRow();
                 if (info != null && resultBox.getVisibility() == View.VISIBLE) showInfo(info);
@@ -399,12 +447,12 @@ public class MainActivity extends Activity {
         return shell;
     }
     View buildHistory() {
-        TextView clear = tv(t("清除", "Clear"), 14, accent, true);
+        TextView clear = tv(t("清空", "Clear"), 14, accent, true);
         clear.setGravity(Gravity.CENTER); clear.setClickable(true);
         clear.setBackground(pressBg(dark ? 0xFF1D2C3E : 0xFFE3EDF6, 999));
         clear.setPadding(dp(16), 0, dp(16), 0);
         clear.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(40)));
-        clear.setOnClickListener(v -> { sp.edit().remove("history").apply(); renderHistory(); });
+        clear.setOnClickListener(v -> confirmClearHistory());
         LinearLayout shell = subPage(t("历史", "History"), clear);
         LinearLayout col = (LinearLayout) shell.getTag();
         historyBox = new LinearLayout(this); historyBox.setOrientation(LinearLayout.VERTICAL);
@@ -417,13 +465,21 @@ public class MainActivity extends Activity {
         historyBox.removeAllViews();
         String h = sp.getString("history", "");
         if (h.isEmpty()) { historyBox.addView(tv(t("暂无记录", "No history yet"), 14, sub, false)); return; }
+        historyBox.addView(tv(t("左划删除单条 · 删除记录不删已下载文件",
+                "Swipe left to delete · files are kept"), 12, sub, false), lp(-1, -2, 0));
         for (String hline : h.split("\n")) {
-            TextView v = tv(hline, 15, ink, false);
+            final String lineText = hline;
+            LinearLayout fg = new LinearLayout(this); fg.setOrientation(LinearLayout.VERTICAL);
+            fg.setBackgroundColor(bg);
+            TextView v = tv(cleanTitle(hline), 15, ink, false);
             v.setMaxLines(2); v.setEllipsize(TextUtils.TruncateAt.END);
-            v.setPadding(0, dp(10), 0, dp(10));
-            historyBox.addView(v);
+            v.setPadding(dp(4), dp(12), dp(4), dp(12));
+            fg.addView(v);
             View d = new View(this); d.setBackgroundColor(line);
-            historyBox.addView(d, new LinearLayout.LayoutParams(-1, dp(1)));
+            fg.addView(d, new LinearLayout.LayoutParams(-1, dp(1)));
+            FrameLayout wrap = swipeWrap(fg);
+            attachSwipeLeft(fg, wrap, () -> deleteHistoryLine(lineText, wrap));
+            historyBox.addView(wrap, lp(-1, -2, 0));
         }
     }
 
@@ -616,7 +672,9 @@ public class MainActivity extends Activity {
         if (parseBtn != null) {
             parseBtn.setEnabled(!on);
             parseBtn.setText(on ? t("解析中…", "Parsing…") : t("解析", "Parse"));
-            parseBtn.setTextColor(on ? (dark ? 0xFF8FA3B8 : 0xFF5B7186) : onAccent);
+            parseBtn.setTextColor(on ? (dark ? 0xFF8FA3B8 : 0xFF5B7186)
+                    : (resultBox != null && resultBox.getVisibility() == View.VISIBLE
+                       ? ink : onAccent));
         }
         if (spinner != null) spinner.setVisibility(on ? View.VISIBLE : View.GONE);
         if (msg != null) setStatus(msg, sub);
@@ -631,6 +689,7 @@ public class MainActivity extends Activity {
         }
         currentUrl = url;
         resultBox.setVisibility(View.GONE);
+        setParsePrimary(true);
         // Feedback first, before any waiting: this is the fix for "no reaction".
         setParsing(true, engineState == 1 ? t("解析中…", "Parsing…")
                                           : t("正在准备，马上解析…", "Preparing, then parsing…"));
@@ -701,6 +760,7 @@ public class MainActivity extends Activity {
     void showFailure(String url, String msg) { showFailure(url, msg, false); }
     void showFailure(String url, String msg, boolean botBlocked) {
         resultBox.setVisibility(View.VISIBLE);
+        setParsePrimary(false);
         titleView.setText(t("解析失败", "Parse failed"));
         metaView.setText(msg); metaView.setTextColor(danger);
         formatsBox.removeAllViews();
@@ -766,7 +826,9 @@ public class MainActivity extends Activity {
 
     void showInfo(VideoInfo vi) {
         resultBox.setVisibility(View.VISIBLE);
-        String title = vi.getTitle() != null ? vi.getTitle() : t("无标题", "Untitled");
+        setParsePrimary(false);
+        String title = cleanTitle(vi.getTitle() != null ? vi.getTitle()
+                : t("无标题", "Untitled"));
         titleView.setText(title);
         StringBuilder meta = new StringBuilder();
         if (vi.getUploader() != null) meta.append(vi.getUploader());
@@ -807,6 +869,8 @@ public class MainActivity extends Activity {
             label = pick + "p" + (f.getFps() > 30 ? f.getFps() : "")
                     + (f.getFileSize() > 0 ? " \u00b7 " + fmtSize(f.getFileSize()) : "");
         }
+        actualTier = audio ? "" : label.split(" ")[0];
+        buildFmtRow();
         final String dlFormat = format, dlLabel = label;
         downloadBtn = btn(t("下载 ", "Download ") + label, true);
         downloadBtn.setTextSize(16);
@@ -832,10 +896,12 @@ public class MainActivity extends Activity {
     void startDownload(String title, String format, boolean audio, String label, int cap) {
         askNotify();
         Task tk = new Task(); tk.id = ++taskSeq; tk.title = title; tk.url = currentUrl;
-        tk.format = format; tk.audio = audio; tk.label = label; tk.cap = cap;
+        tk.format = format; tk.audio = audio; tk.cap = cap;
+        String[] lp2 = label.split(" · ", 2);
+        tk.label = lp2[0]; tk.sizeLabel = lp2.length > 1 ? lp2[1] : "";
         tk.client = parseClient;
         tasks.add(0, tk); addTaskRow(tk); runTask(tk);
-        setStatus(t("开始下载", "Downloading"), sub);
+        setStatus("", sub);
     }
     void startDirect(String url) {
         askNotify();
@@ -845,26 +911,176 @@ public class MainActivity extends Activity {
         tasks.add(0, tk); addTaskRow(tk); runTask(tk);
     }
     void addTaskRow(Task tk) {
-        queueHead.setVisibility(View.VISIBLE);
         LinearLayout r = new LinearLayout(this); r.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable g = round(card, 16); g.setStroke(dp(1), line);
-        r.setBackground(g); r.setPadding(dp(16), dp(14), dp(16), dp(14));
-        TextView tt = tv(tk.title + " · " + tk.label, 15, ink, true);
-        tt.setMaxLines(2); tt.setEllipsize(TextUtils.TruncateAt.END);
-        r.addView(tt);
+        r.setBackground(g); r.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tt = tv(cleanTitle(tk.title), 15, ink, true);
+        tt.setMaxLines(1); tt.setEllipsize(TextUtils.TruncateAt.END);
+        head.addView(tt, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView badge = tv(tk.label, 12, accent, true);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(round(dark ? 0xFF1D2C3E : 0xFFE3EDF6, 999));
+        badge.setPadding(dp(10), dp(3), dp(10), dp(3));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
+        bp.leftMargin = dp(8);
+        head.addView(badge, bp);
+        r.addView(head);
         tk.bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         tk.bar.setMax(1000);
         tk.bar.getProgressDrawable().setColorFilter(accent, PorterDuff.Mode.SRC_IN);
-        r.addView(tk.bar, lp(-1, dp(8), 10));
+        r.addView(tk.bar, lp(-1, dp(6), 8));
         LinearLayout br = new LinearLayout(this); br.setGravity(Gravity.CENTER_VERTICAL);
         tk.rowMeta = tv("", 13, sub, false);
+        tk.rowMeta.setMaxLines(1); tk.rowMeta.setEllipsize(TextUtils.TruncateAt.END);
         br.addView(tk.rowMeta, new LinearLayout.LayoutParams(0, -2, 1));
         tk.btn = btn(t("暂停", "Pause"), false);
+        tk.btn.setTextSize(14);
         tk.btn.setOnClickListener(v -> toggleTask(tk));
-        br.addView(tk.btn, new LinearLayout.LayoutParams(dp(96), dp(48)));
-        r.addView(br, lp(-1, -2, 6));
-        queueBox.addView(r, 0, lp(-1, -2, 8));
+        LinearLayout.LayoutParams btnp = new LinearLayout.LayoutParams(dp(72), dp(44));
+        btnp.leftMargin = dp(8);
+        br.addView(tk.btn, btnp);
+        r.addView(br, lp(-1, -2, 4));
+        FrameLayout wrap = swipeWrap(r);
+        tk.rowWrap = wrap;
+        attachSwipeLeft(r, wrap, () -> deleteTask(tk));
+        queueBox.addView(wrap, 0, lp(-1, -2, 8));
+        refreshQueueHead();
         refreshRow(tk);
+    }
+    void refreshQueueHead() {
+        boolean any = !tasks.isEmpty();
+        if (queueHead != null) queueHead.setVisibility(any ? View.VISIBLE : View.GONE);
+        if (queueHint != null) queueHint.setVisibility(any ? View.VISIBLE : View.GONE);
+        boolean clearable = false;
+        for (Task tk : tasks)
+            if ("done".equals(tk.state) || "failed".equals(tk.state)) clearable = true;
+        if (queueClearBtn != null)
+            queueClearBtn.setVisibility(clearable ? View.VISIBLE : View.GONE);
+    }
+    // ---------- swipe-left delete (records only, files kept) ----------
+    FrameLayout swipeWrap(View fg) {
+        FrameLayout wrap = new FrameLayout(this);
+        TextView del = tv(t("删除", "Delete"), 15, 0xFFFFFFFF, true);
+        del.setGravity(Gravity.CENTER);
+        del.setBackground(round(0xFFC0392B, 16));
+        del.setPadding(0, 0, dp(22), 0);
+        del.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        wrap.addView(del, new FrameLayout.LayoutParams(-1, -1));
+        wrap.addView(fg, new FrameLayout.LayoutParams(-1, -2));
+        return wrap;
+    }
+    void attachSwipeLeft(View fg, View wrap, Runnable onDelete) {
+        final float[] down = new float[2];
+        final boolean[] dragging = new boolean[1];
+        fg.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    down[0] = e.getRawX(); down[1] = e.getRawY(); dragging[0] = false;
+                    return false;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = e.getRawX() - down[0], dy = e.getRawY() - down[1];
+                    if (!dragging[0] && dx < -dp(14) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                        dragging[0] = true;
+                        if (v.getParent() != null)
+                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    if (dragging[0]) {
+                        fg.setTranslationX(Math.max(dx, -fg.getWidth() * 0.7f));
+                        return true;
+                    }
+                    return false;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    if (!dragging[0]) return false;
+                    dragging[0] = false;
+                    float dx = e.getRawX() - down[0];
+                    if (dx < -Math.max(dp(88), fg.getWidth() * 0.32f)) {
+                        fg.animate().translationX(-fg.getWidth()).alpha(0.4f)
+                          .setDuration(160).withEndAction(onDelete).start();
+                    } else {
+                        fg.animate().translationX(0).setDuration(160).start();
+                    }
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+    void toast(String msg) {
+        try { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show(); }
+        catch (Throwable ignored) {}
+    }
+    void deleteTask(Task tk) {
+        tk.removed = true;
+        if ("running".equals(tk.state) || "queued".equals(tk.state)) {
+            tk.state = "paused";
+            try { YoutubeDL.getInstance().destroyProcessById("ox" + tk.id); }
+            catch (Throwable ignored) {}
+        }
+        tasks.remove(tk);
+        if (tk.rowWrap != null && queueBox != null) queueBox.removeView(tk.rowWrap);
+        removeHistoryLine(cleanTitle(tk.title) + " · " + tk.label);
+        removeHistoryLine(tk.title + " · " + tk.label);
+        refreshQueueHead(); renderHistory();
+        toast(t("已删除记录，文件还在下载目录",
+                "Record deleted. The file is still in Downloads"));
+    }
+    void confirmClearQueue() {
+        new AlertDialog.Builder(this)
+            .setTitle(t("清空记录", "Clear records"))
+            .setMessage(t("清空已完成和失败的记录？已下载文件不会删，下载中的保留。",
+                    "Clear finished and failed records? Downloaded files are kept; active downloads stay."))
+            .setPositiveButton(t("清空", "Clear"), (d, w) -> {
+                java.util.List<Task> gone = new ArrayList<>();
+                for (Task tk : tasks)
+                    if ("done".equals(tk.state) || "failed".equals(tk.state)) gone.add(tk);
+                for (Task tk : gone) {
+                    tk.removed = true; tasks.remove(tk);
+                    if (tk.rowWrap != null && queueBox != null)
+                        queueBox.removeView(tk.rowWrap);
+                    removeHistoryLine(cleanTitle(tk.title) + " · " + tk.label);
+        removeHistoryLine(tk.title + " · " + tk.label);
+                }
+                refreshQueueHead(); renderHistory();
+                toast(t("已清空记录，文件还在下载目录",
+                        "Records cleared. Files are still in Downloads"));
+            })
+            .setNegativeButton(t("取消", "Cancel"), null)
+            .show();
+    }
+    void removeHistoryLine(String lineText) {
+        String h = sp.getString("history", "");
+        if (h.isEmpty()) return;
+        StringBuilder sb = new StringBuilder(); boolean dropped = false;
+        for (String l : h.split("\n")) {
+            if (!dropped && l.equals(lineText)) { dropped = true; continue; }
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(l);
+        }
+        if (dropped) sp.edit().putString("history", sb.toString()).commit();
+    }
+    void deleteHistoryLine(String lineText, View wrap) {
+        removeHistoryLine(lineText);
+        renderHistory();
+        toast(t("已删除记录，文件还在下载目录",
+                "Record deleted. The file is still in Downloads"));
+    }
+    void confirmClearHistory() {
+        if (sp.getString("history", "").isEmpty()) return;
+        new AlertDialog.Builder(this)
+            .setTitle(t("清空历史", "Clear history"))
+            .setMessage(t("清空全部历史记录？已下载文件不会删。",
+                    "Clear all history? Downloaded files are kept."))
+            .setPositiveButton(t("清空", "Clear"), (d, w) -> {
+                sp.edit().remove("history").commit();
+                renderHistory();
+                toast(t("已清空记录，文件还在下载目录",
+                        "Records cleared. Files are still in Downloads"));
+            })
+            .setNegativeButton(t("取消", "Cancel"), null)
+            .show();
     }
     void toggleTask(Task tk) {
         if ("running".equals(tk.state) || "queued".equals(tk.state)) {
@@ -877,7 +1093,9 @@ public class MainActivity extends Activity {
     }
     void refreshRow(Task tk) {
         ui(() -> {
-            if (tk.bar == null) return;
+            if (tk.bar == null || tk.removed) return;
+            boolean active = "running".equals(tk.state) || "queued".equals(tk.state);
+            tk.bar.setVisibility(active ? View.VISIBLE : View.GONE);
             tk.bar.setProgress(tk.pct < 0 ? 0 : (int) (tk.pct * 10));
             String s;
             switch (tk.state) {
@@ -886,11 +1104,17 @@ public class MainActivity extends Activity {
                         + (tk.speed.isEmpty() ? "" : " · " + tk.speed)
                         + (tk.eta > 0 ? " · " + t("剩 ", "") + fmtDur((int) tk.eta) : ""); break;
                 case "paused": s = t("已暂停", "Paused"); break;
-                case "done": s = t("完成 · ", "Done · ") + tk.msg; break;
+                case "done": s = "\u2713 " + t("完成", "Done")
+                        + (tk.sizeLabel.isEmpty() ? "" : " · " + tk.sizeLabel)
+                        + " · " + tk.msg; break;
                 case "failed": s = t("失败：", "Failed: ") + tk.msg; break;
                 default: s = t("排队中", "Queued");
             }
             tk.rowMeta.setText(s);
+            tk.rowMeta.setTextColor("done".equals(tk.state)
+                    ? (dark ? 0xFF7BD88F : 0xFF1E7B34)
+                    : "failed".equals(tk.state) ? danger : sub);
+            refreshQueueHead();
             tk.btn.setText("running".equals(tk.state) || "queued".equals(tk.state)
                     ? t("暂停", "Pause")
                     : "done".equals(tk.state) ? t("打开", "Open") : t("继续", "Resume"));
@@ -1037,10 +1261,11 @@ public class MainActivity extends Activity {
         }
         if (uri != null) { tk.savedUri = uri; f.delete(); }
         tk.state = "done"; tk.pct = 100;
+        if (tk.removed) return;
         tk.msg = savedWhere == null ? t("已下载", "Downloaded")
                 : t("已存 ", "Saved to ") + savedWhere
                   + (fellBack ? t("（所选目录不可用）", " (chosen folder unavailable)") : "");
-        addHistory(tk.title + " · " + tk.label);
+        addHistory(cleanTitle(tk.title) + " · " + tk.label);
         refreshRow(tk); notifyDone(tk);
     }
     void copyTo(File f, Uri uri) throws Exception {
