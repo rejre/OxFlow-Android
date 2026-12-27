@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
     // YouTube bot-check rotation: clients that answer without login when
     // the default chain is refused (verified 2026-12-28 on Shorts link).
     static final String[] YT_CLIENTS = {null, "tv_embedded", "android_testsuite",
-            "visionos", "ios_creator", "android_music"};
+            "visionos", "android_vr", "android_creator", "ios_creator", "android_music"};
     ExecutorService pool = Executors.newFixedThreadPool(3);
     volatile int engineState = 0; // 0 preparing, 1 ready, 2 failed
     volatile boolean parsing = false;
@@ -678,6 +678,14 @@ public class MainActivity extends Activity {
         titleView.setText(t("解析失败", "Parse failed"));
         metaView.setText(msg); metaView.setTextColor(danger);
         formatsBox.removeAllViews();
+        if (url.startsWith("http")) {
+            Button open = btn(t("在浏览器打开", "Open in browser"), false);
+            open.setOnClickListener(v -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+                catch (Throwable ignored) {}
+            });
+            formatsBox.addView(open, lp(-1, dp(52), 4));
+        }
         if (isDirectFile(url)) {
             Button d = btn(t("直接下载这个文件", "Download this file"), true);
             d.setOnClickListener(v -> startDirect(url));
@@ -694,8 +702,8 @@ public class MainActivity extends Activity {
         if (s.contains("parse timeout") || s.contains("timed out") || s.contains("timeout"))
             return t("连接超时，检查网络后重试", "Timed out — check network and retry");
         if (s.contains("sign in to confirm") || s.contains("not a bot") || s.contains("captcha"))
-            return t("站点验证拦截，已自动换方式重试仍失败，稍后再试",
-                    "Site verification blocked every retry — try again later");
+            return t("站点验证拦截：当前网络出口被站点标记，已自动换方式重试仍失败。关掉代理/出口节点或换个网络再试",
+                    "Site verification: this network exit is flagged; every retry was blocked. Turn off the proxy/exit node or try another network");
         if (s.contains("private video") || s.contains("this video is private"))
             return t("这是私密视频，无法下载", "This is a private video");
         if (s.contains("age") && (s.contains("confirm") || s.contains("restrict")))
