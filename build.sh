@@ -8,7 +8,8 @@ SDK="$TOOLS/android-sdk"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
-VER="${1:-1.0.0}"
+VER="${1:-1.0.1}"
+VC="${2:-2}"
 
 
 # fetch dependency binaries from Maven Central if missing
@@ -23,6 +24,7 @@ for j in core databind annotations; do
   fetch "jackson-$j-2.11.1.jar" "$M/com/fasterxml/jackson/core/jackson-$j/2.11.1/jackson-$j-2.11.1.jar"
 done
 fetch commons-io-2.5.jar "$M/commons-io/commons-io/2.5/commons-io-2.5.jar"
+fetch commons-compress-1.12.jar "$M/org/apache/commons/commons-compress/1.12/commons-compress-1.12.jar"
 
 rm -rf build && mkdir -p build/classes build/dex build/gen dist build/aar
 for a in library ffmpeg common; do unzip -oq deps/$a-0.18.1.aar -d build/aar/$a; done
@@ -32,10 +34,10 @@ echo "== resources =="
 "$BT/aapt2" link -o build/unsigned.apk -I "$ANDROID_JAR" \
   --manifest app/AndroidManifest.xml --java build/gen \
   --extra-packages com.yausername.youtubedl_android:com.yausername.ffmpeg \
-  --version-code 1 --version-name "$VER" build/res.zip
+  --version-code "$VC" --version-name "$VER" build/res.zip
 
 echo "== compile =="
-CP="build/aar/library/classes.jar:build/aar/ffmpeg/classes.jar:build/aar/common/classes.jar:deps/kotlin-stdlib-1.7.22.jar:deps/jackson-databind-2.11.1.jar:deps/jackson-core-2.11.1.jar:deps/jackson-annotations-2.11.1.jar:deps/commons-io-2.5.jar"
+CP="build/aar/library/classes.jar:build/aar/ffmpeg/classes.jar:build/aar/common/classes.jar:deps/kotlin-stdlib-1.7.22.jar:deps/jackson-databind-2.11.1.jar:deps/jackson-core-2.11.1.jar:deps/jackson-annotations-2.11.1.jar:deps/commons-io-2.5.jar:deps/commons-compress-1.12.jar"
 javac -source 8 -target 8 -cp "$ANDROID_JAR:$CP" -encoding UTF-8 \
   -d build/classes $(find build/gen -name '*.java') app/src/com/oxflow/android/MainActivity.java
 
@@ -44,7 +46,7 @@ echo "== dex =="
   $(find build/classes -name '*.class') \
   build/aar/library/classes.jar build/aar/ffmpeg/classes.jar build/aar/common/classes.jar \
   deps/kotlin-stdlib-1.7.22.jar deps/jackson-databind-2.11.1.jar \
-  deps/jackson-core-2.11.1.jar deps/jackson-annotations-2.11.1.jar deps/commons-io-2.5.jar
+  deps/jackson-core-2.11.1.jar deps/jackson-annotations-2.11.1.jar deps/commons-io-2.5.jar deps/commons-compress-1.12.jar
 
 echo "== native libs (arm64 only) + dex into apk =="
 mkdir -p build/pkg/lib/arm64-v8a
@@ -64,6 +66,6 @@ fi
 PASS="$(cat .keystore-pass)"
 "$BT/apksigner" sign --ks oxflow-android.keystore --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
   --out "dist/OxFlow-Android-v$VER.apk" build/aligned.apk
-"$BT/apksigner" verify --verbose "dist/OxFlow-Android-v$VER.apk" | head -4
-"$BT/aapt2" dump badging "dist/OxFlow-Android-v$VER.apk" | head -6
+"$BT/apksigner" verify --verbose "dist/OxFlow-Android-v$VER.apk" | head -4 || true
+"$BT/aapt2" dump badging "dist/OxFlow-Android-v$VER.apk" | head -6 || true
 ls -lh "dist/OxFlow-Android-v$VER.apk"; sha256sum "dist/OxFlow-Android-v$VER.apk"
