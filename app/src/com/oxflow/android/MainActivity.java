@@ -21,7 +21,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.0.4 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.0.5 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -52,7 +52,11 @@ public class MainActivity extends Activity {
         }
     }
     View homePage, historyPage, settingsPage;
-    VideoInfo info; String currentUrl = "";
+    VideoInfo info; String currentUrl = ""; String parseClient = null;
+    // YouTube bot-check rotation: clients that answer without login when
+    // the default chain is refused (verified 2026-12-28 on Shorts link).
+    static final String[] YT_CLIENTS = {null, "tv_embedded", "android_testsuite",
+            "visionos", "ios_creator", "android_music"};
     ExecutorService pool = Executors.newFixedThreadPool(3);
     volatile int engineState = 0; // 0 preparing, 1 ready, 2 failed
     volatile boolean parsing = false;
@@ -61,6 +65,7 @@ public class MainActivity extends Activity {
 
     static class Task {
         int id; String title, url, format, label; boolean audio; int cap; boolean hlsTried;
+        String client; int clientIdx;
         volatile float pct = -1; volatile long eta = -1;
         volatile String state = "queued", msg = "", speed = "";
         TextView rowMeta; ProgressBar bar; Button btn; Uri savedUri;
@@ -437,7 +442,7 @@ public class MainActivity extends Activity {
 
         col.addView(groupLabel(t("关于", "About")), lp(-1, -2, 22));
         LinearLayout g3 = groupCard();
-        g3.addView(settingRow("OxFlow", "v1.0.4", null));
+        g3.addView(settingRow("OxFlow", "v1.0.5", null));
         col.addView(g3, lp(-1, -2, 8));
         return shell;
     }
@@ -624,30 +629,43 @@ public class MainActivity extends Activity {
                 return;
             }
             Throwable lastErr = null;
-            String[] clientArgs = {null, "youtube:player_client=visionos,web_safari"};
-            for (int attempt = 0; attempt < 2; attempt++) {
-                if (attempt == 1)
-                    ui(() -> setStatus(t("换个方式重试中…", "Retrying another way…"), sub));
+            boolean yt = url.contains("youtube.com") || url.contains("youtu.be");
+            String[] clients = yt ? YT_CLIENTS : new String[]{null, null};
+            for (int attempt = 0; attempt < clients.length; attempt++) {
+                if (attempt > 0) {
+                    final int n = attempt + 1, total = clients.length;
+                    ui(() -> setStatus(t("换个方式重试中（" + n + "/" + total + "）…",
+                            "Retrying another way (" + n + "/" + total + ")…"), sub));
+                }
                 try {
                     YoutubeDLRequest req = new YoutubeDLRequest(url);
                     req.addOption("--no-playlist");
-                    req.addOption("--socket-timeout", "15");
-                    req.addOption("--retries", "2");
-                    req.addOption("--extractor-retries", "2");
-                    if (clientArgs[attempt] != null)
-                        req.addOption("--extractor-args", clientArgs[attempt]);
+                    req.addOption("--socket-timeout", "12");
+                    req.addOption("--retries", "1");
+                    req.addOption("--extractor-retries", "1");
+                    if (clients[attempt] != null)
+                        req.addOption("--extractor-args",
+                                "youtube:player_client=" + clients[attempt]);
                     Future<VideoInfo> fut = pool.submit(() -> YoutubeDL.getInstance().getInfo(req));
                     VideoInfo vi;
-                    try { vi = fut.get(45, TimeUnit.SECONDS); }
+                    try { vi = fut.get(attempt == 0 ? 40 : 25, TimeUnit.SECONDS); }
                     catch (TimeoutException te) {
                         fut.cancel(true);
                         throw new Exception("parse timeout");
                     }
-                    info = vi;
+                    if (vi == null || vi.getTitle() == null)
+                        throw new Exception("empty info");
+                    info = vi; parseClient = clients[attempt];
                     ui(() -> { setParsing(false, ""); showInfo(vi); });
                     return;
                 } catch (Throwable e) {
                     lastErr = e.getCause() != null && e instanceof ExecutionException ? e.getCause() : e;
+                    String em = lastErr.getMessage() == null ? ""
+                            : lastErr.getMessage().toLowerCase();
+                    // Definitive answers: rotating clients cannot help.
+                    if (em.contains("private video") || em.contains("members-only")
+                            || em.contains("video unavailable") || em.contains("removed")
+                            || em.contains("unsupported url")) break;
                 }
             }
             final Throwable err = lastErr;
@@ -676,7 +694,8 @@ public class MainActivity extends Activity {
         if (s.contains("parse timeout") || s.contains("timed out") || s.contains("timeout"))
             return t("连接超时，检查网络后重试", "Timed out — check network and retry");
         if (s.contains("sign in to confirm") || s.contains("not a bot") || s.contains("captcha"))
-            return t("站点要求验证，换个网络或稍后再试", "Site asked for verification — try another network or later");
+            return t("站点验证拦截，已自动换方式重试仍失败，稍后再试",
+                    "Site verification blocked every retry — try again later");
         if (s.contains("private video") || s.contains("this video is private"))
             return t("这是私密视频，无法下载", "This is a private video");
         if (s.contains("age") && (s.contains("confirm") || s.contains("restrict")))
@@ -769,6 +788,7 @@ public class MainActivity extends Activity {
         askNotify();
         Task tk = new Task(); tk.id = ++taskSeq; tk.title = title; tk.url = currentUrl;
         tk.format = format; tk.audio = audio; tk.label = label; tk.cap = cap;
+        tk.client = parseClient;
         tasks.add(0, tk); addTaskRow(tk); runTask(tk);
         setStatus(t("开始下载", "Downloading"), sub);
     }
@@ -854,6 +874,8 @@ public class MainActivity extends Activity {
                 req.addOption("--retries", "5");
                 req.addOption("--fragment-retries", "5");
                 req.addOption("--newline");
+                if (tk.client != null)
+                    req.addOption("--extractor-args", "youtube:player_client=" + tk.client);
                 if (tk.audio) { req.addOption("-x"); req.addOption("--audio-format", "mp3"); }
                 else req.addOption("--merge-output-format", "mp4");
                 YoutubeDL.getInstance().execute(req, "ox" + tk.id, (pct, eta, line) -> {
@@ -870,6 +892,28 @@ public class MainActivity extends Activity {
             } catch (Throwable e) {
                 if ("paused".equals(tk.state)) { refreshRow(tk); return; }
                 String em = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+                boolean ytDl = tk.url.contains("youtube.com") || tk.url.contains("youtu.be");
+                if (ytDl && tk.clientIdx < YT_CLIENTS.length - 1
+                        && (em.contains("403") || em.contains("forbidden")
+                        || em.contains("sign in to confirm") || em.contains("not a bot")
+                        || em.contains("unable to download"))) {
+                    // Advance to the next client that answers without login.
+                    int cur = 0;
+                    for (int i = 0; i < YT_CLIENTS.length; i++)
+                        if (tk.client == null ? YT_CLIENTS[i] == null
+                                : tk.client.equals(YT_CLIENTS[i])) cur = i;
+                    tk.clientIdx = Math.max(tk.clientIdx, cur) + 1;
+                    tk.client = YT_CLIENTS[tk.clientIdx];
+                    if (!tk.hlsTried) {
+                        tk.hlsTried = true;
+                        int cap2 = tk.cap > 0 ? tk.cap : 2160;
+                        tk.format = tk.audio ? "bestaudio[protocol*=m3u8]/bestaudio/best"
+                            : "bestvideo[protocol*=m3u8][height<=" + cap2 + "]+bestaudio[protocol*=m3u8]"
+                              + "/bestvideo[height<=" + cap2 + "]+bestaudio/best";
+                    }
+                    tk.msg = t("换个方式重试中…", "Retrying another way…");
+                    refreshRow(tk); runTask(tk); return;
+                }
                 if (!tk.hlsTried && (em.contains("403") || em.contains("forbidden")
                         || em.contains("unable to download"))) {
                     tk.hlsTried = true;
