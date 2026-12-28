@@ -23,7 +23,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.0.9 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.1.0 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -515,7 +515,7 @@ public class MainActivity extends Activity {
 
         col.addView(groupLabel(t("关于", "About")), lp(-1, -2, 22));
         LinearLayout g3 = groupCard();
-        g3.addView(settingRow("OxFlow", "v1.0.8", null));
+        g3.addView(settingRow("OxFlow", appVersion(), null));
         col.addView(g3, lp(-1, -2, 8));
         return shell;
     }
@@ -1312,8 +1312,42 @@ public class MainActivity extends Activity {
             return true;
         } catch (Throwable e) { return false; }
     }
+    String appVersion() {
+        try {
+            return "v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable e) { return ""; }
+    }
+    // Real device name, shown to the user and sent in the sign-in UA so
+    // Google's security alert names this actual phone (e.g. Pixel 10 Pro),
+    // not a hardcoded model. Never spoof another device.
+    static String deviceName(String model, String device) {
+        String m = model == null ? "" : model.trim();
+        if (!m.isEmpty() && !"unknown".equalsIgnoreCase(m)) return m;
+        String d = device == null ? "" : device.trim();
+        return d.isEmpty() ? "Android" : d;
+    }
+    String deviceName() { return deviceName(Build.MODEL, Build.DEVICE); }
+    // Chrome mobile UA built from the real device: Google refuses sign-in
+    // from plain WebView UAs ("; wv"), so keep the Chrome shape but with the
+    // true Android release and true model. Chrome version comes from the
+    // system WebView's own default UA when present.
+    static String buildLoginUa(String release, String model, String defaultUa) {
+        String rel = release == null || release.trim().isEmpty() ? "14" : release.trim();
+        String mdl = deviceName(model, null).replaceAll("[;()]", " ").replaceAll("\\s+", " ").trim();
+        String chrome = "131.0.0.0";
+        if (defaultUa != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("Chrome/([0-9][0-9.]*)").matcher(defaultUa);
+            if (m.find()) chrome = m.group(1);
+        }
+        return "Mozilla/5.0 (Linux; Android " + rel + "; " + mdl + ") "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chrome
+                + " Mobile Safari/537.36";
+    }
     String ytLoginLabel() {
-        return hasYtLogin() ? t("已登录", "Signed in") : t("未登录", "Not signed in");
+        return hasYtLogin()
+                ? t("已登录 · ", "Signed in · ") + deviceName()
+                : t("未登录", "Not signed in");
     }
     void refreshYtLoginRow() {
         if (ytLoginValue != null) ytLoginValue.setText(ytLoginLabel());
@@ -1323,8 +1357,8 @@ public class MainActivity extends Activity {
         if (!hasYtLogin()) { openYtLogin(""); return; }
         new AlertDialog.Builder(this)
             .setTitle(t("YouTube 登录", "YouTube sign-in"))
-            .setMessage(t("已登录，下载被拦时自动用。清除后下次被拦要再登一次",
-                    "Signed in. Clearing means signing in again next time"))
+            .setMessage(t("已登录（本机 " + deviceName() + "），下载被拦时自动用。清除后下次被拦要再登一次",
+                    "Signed in on this " + deviceName() + ". Clearing means signing in again next time"))
             .setPositiveButton(t("清除登录", "Clear sign-in"), (d, w) -> {
                 clearYtLogin(); refreshYtLoginRow(); rebuild();
                 setStatus(t("已清除登录", "Sign-in cleared"), sub);
@@ -1350,8 +1384,10 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams nmp = new LinearLayout.LayoutParams(-2, -2); nmp.leftMargin = dp(10);
         top.addView(nm, nmp);
         shell.addView(top);
-        TextView hint = tv(t("用你自己的账号登录，密码只输给 YouTube，软件不经手、不上传",
-                "Sign in with your own account. Your password goes only to YouTube"),
+        TextView hint = tv(t("用你自己的账号登录，密码只输给 YouTube，软件不经手、不上传。"
+                        + "这次登录在 Google 安全提醒里预计显示为 " + deviceName() + "（你的真机）",
+                "Sign in with your own account. Your password goes only to YouTube. "
+                        + "Google's security alert should name this device: " + deviceName()),
                 13, sub, false);
         hint.setPadding(dp(22), dp(4), dp(22), dp(8));
         shell.addView(hint);
@@ -1359,9 +1395,11 @@ public class MainActivity extends Activity {
         WebSettings ws = loginWeb.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
-        // Chrome mobile UA: Google refuses sign-in from plain WebView UAs.
-        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 14; Pixel 8) "
-                + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
+        // Real-device Chrome UA (true model/Android release): Google refuses
+        // plain WebView UAs, and a hardcoded model made its security alert
+        // name the wrong phone. UA-CH model derives from the same device.
+        ws.setUserAgentString(buildLoginUa(Build.VERSION.RELEASE, Build.MODEL,
+                WebSettings.getDefaultUserAgent(this)));
         android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(loginWeb, true);
