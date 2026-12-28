@@ -23,7 +23,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.1.1 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.1.2 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -113,7 +113,11 @@ public class MainActivity extends Activity {
         }
     }
     static String extractUrl(String s) {
-        for (String p : s.split("\\s+")) if (p.startsWith("http")) return canonical(p.trim());
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("https?://[^\\s，。；、）】」』]+").matcher(s);
+            if (m.find()) return canonical(m.group().replaceAll("[.,;!?]+$", ""));
+        } catch (Throwable ignored) {}
         return canonical(s.trim());
     }
     static String canonical(String u) {
@@ -122,8 +126,65 @@ public class MainActivity extends Activity {
                 .compile("(?:youtu\\.be/|youtube\\.com/(?:watch\\?v=|shorts/|live/))([A-Za-z0-9_-]{6,})")
                 .matcher(u);
             if (m.find()) return "https://www.youtube.com/watch?v=" + m.group(1);
+            // Overseas Xiaohongshu host is not recognised by the engine;
+            // the same note path on the main host is.
+            if (u.contains("rednote.com/explore/") || u.contains("rednote.com/discovery/item/"))
+                return u.replace("://www.rednote.com/", "://www.xiaohongshu.com/")
+                        .replace("://rednote.com/", "://www.xiaohongshu.com/");
         } catch (Throwable ignored) {}
         return u;
+    }
+    static boolean isXhsNote(String u) {
+        return u.contains("xiaohongshu.com/explore/")
+                || u.contains("xiaohongshu.com/discovery/item/");
+    }
+    /**
+     * Xiaohongshu share links (xhslink.com) are not recognised by the
+     * engine at all — it only matches the real note URL. Follow the
+     * short link's redirect ourselves (keeping xsec_token) and hand the
+     * engine the note URL. Stop as soon as we reach the note; never
+     * follow onward into a login page. Runs on a background thread.
+     */
+    static String resolveShortLink(String url) {
+        String host;
+        try { host = new java.net.URL(url).getHost().toLowerCase(); }
+        catch (Throwable e) { return url; }
+        boolean xhsShort = host.contains("xhslink.");
+        if (!xhsShort && isXhsNote(url)) return url;
+        if (!xhsShort && !host.contains("xiaohongshu.com")
+                && !host.contains("rednote.com")) return url;
+        String cur = url;
+        for (int hop = 0; hop < 5; hop++) {
+            java.net.HttpURLConnection c = null;
+            try {
+                c = (java.net.HttpURLConnection) new java.net.URL(cur).openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(8000); c.setReadTimeout(8000);
+                c.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+                        + "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
+                int code = c.getResponseCode();
+                String loc = c.getHeaderField("Location");
+                if (code < 300 || code >= 400 || loc == null) break;
+                cur = new java.net.URL(new java.net.URL(cur), loc).toString();
+                String fixed = canonical(cur);
+                if (isXhsNote(fixed)) return fixed;
+                if (cur.contains("/login") && cur.contains("redirectPath=")) {
+                    String rp = cur.substring(cur.indexOf("redirectPath=") + 13);
+                    int amp = rp.indexOf('&'); if (amp > 0) rp = rp.substring(0, amp);
+                    String dec = java.net.URLDecoder.decode(rp, "UTF-8");
+                    fixed = canonical(dec);
+                    if (isXhsNote(fixed)) return fixed;
+                    break;
+                }
+            } catch (Throwable e) {
+                break;
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        String fixed = canonical(cur);
+        return isXhsNote(fixed) ? fixed : url;
     }
 
     // ---------- palette / drawables (press feedback on everything) ----------
@@ -712,8 +773,14 @@ public class MainActivity extends Activity {
                         t("准备失败，检查网络后重试", "Setup failed — check network and retry")); });
                 return;
             }
+            // Xiaohongshu short links must become the real note URL first,
+            // otherwise the engine does not recognise them at all.
+            if (url.contains("xhslink."))
+                ui(() -> setStatus(t("正在打开小红书链接…", "Opening Xiaohongshu link…"), sub));
+            final String target = resolveShortLink(url);
+            if (!target.equals(url)) currentUrl = target;
             Throwable lastErr = null; Throwable botErr = null;
-            boolean yt = url.contains("youtube.com") || url.contains("youtu.be");
+            boolean yt = target.contains("youtube.com") || target.contains("youtu.be");
             String[] clients = yt ? (hasYtLogin() ? YT_CLIENTS_LOGIN : YT_CLIENTS)
                     : new String[]{null, null};
             for (int attempt = 0; attempt < clients.length; attempt++) {
@@ -723,7 +790,7 @@ public class MainActivity extends Activity {
                             "Retrying another way (" + n + "/" + total + ")…"), sub));
                 }
                 try {
-                    YoutubeDLRequest req = new YoutubeDLRequest(url);
+                    YoutubeDLRequest req = new YoutubeDLRequest(target);
                     if (yt && hasYtLogin())
                         req.addOption("--cookies", ytCookieFile().getAbsolutePath());
                     req.addOption("--no-playlist");
@@ -762,7 +829,7 @@ public class MainActivity extends Activity {
             final Throwable err = botErr != null ? botErr : lastErr;
             final boolean bot = botErr != null;
             ui(() -> { setParsing(false, "");
-                       showFailure(url, friendly(err == null ? null : err.getMessage()), bot); });
+                       showFailure(target, friendly(err == null ? null : err.getMessage()), bot); });
         });
     }
     void showFailure(String url, String msg) { showFailure(url, msg, false); }
@@ -817,6 +884,9 @@ public class MainActivity extends Activity {
         if (s.contains("not available in your country") || s.contains("blocked it in your country")
                 || s.contains("geo") || s.contains("region"))
             return t("该内容在当前地区不可用", "Not available in your region");
+        if (s.contains("xiaohongshu") || s.contains("rednote") || s.contains("initial state"))
+            return t("小红书没打开这个笔记，可能已删除或要登录，换个链接试试",
+                    "Xiaohongshu did not open this note — it may be deleted or need sign-in");
         if (s.contains("video unavailable") || s.contains("removed") || s.contains("404")
                 || s.contains("unsupported url") || s.contains("no video")
                 || s.contains("does not exist"))
@@ -833,6 +903,11 @@ public class MainActivity extends Activity {
     }
 
     void showInfo(VideoInfo vi) {
+        if (vi.getFormats() == null || vi.getFormats().isEmpty()) {
+            showFailure(currentUrl, t("这个内容没有可下载的视频，可能是图文笔记",
+                    "No downloadable video here — it may be a photo post"));
+            return;
+        }
         resultBox.setVisibility(View.VISIBLE);
         setParsePrimary(false);
         String title = cleanTitle(vi.getTitle() != null ? vi.getTitle()
@@ -871,8 +946,14 @@ public class MainActivity extends Activity {
             for (int h : byH.keySet()) if (cap == 0 || h <= cap) { pick = h; break; }
             if (pick < 0) for (int h : byH.keySet()) pick = h; // all above cap: smallest
             VideoFormat f = byH.get(pick);
+            // Formats that already carry audio (e.g. Xiaohongshu) must not
+            // be merged with +bestaudio: no audio-only stream exists, the
+            // whole branch fails and it silently falls back to the
+            // original file instead of the chosen quality.
+            boolean muxed = f.getAcodec() != null && !"none".equals(f.getAcodec());
             format = yt ? "bestvideo[protocol*=m3u8][height<=" + pick + "]+bestaudio[protocol*=m3u8]"
                           + "/" + f.getFormatId() + "+bestaudio/best"
+                        : muxed ? f.getFormatId() + "/best"
                         : f.getFormatId() + "+bestaudio/best";
             label = pick + "p" + (f.getFps() > 30 ? f.getFps() : "")
                     + (f.getFileSize() > 0 ? " \u00b7 " + fmtSize(f.getFileSize()) : "");
