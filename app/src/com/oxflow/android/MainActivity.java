@@ -23,7 +23,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.1.0 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.1.1 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -93,6 +93,14 @@ public class MainActivity extends Activity {
         int mode = sp.getInt("themeMode", sp.contains("dark") ? (sp.getBoolean("dark", false) ? 2 : 1) : 0);
         dark = mode == 2 || (mode == 0 && (getResources().getConfiguration().uiMode & 0x30) == 0x20);
         en = sp.getBoolean("en", false);
+        DownloadService.handler = (action, taskId) -> {
+            for (Task tk : tasks) if (tk.id == taskId) {
+                if (DownloadService.ACT_PAUSE.equals(action)) pauseTask(tk);
+                else if (DownloadService.ACT_RESUME.equals(action)) runTask(tk);
+                else if (DownloadService.ACT_CANCEL.equals(action)) cancelTask(tk);
+                break;
+            }
+        };
         try { buildUi(); } catch (Throwable e) { showFatal(e); return; }
         initEngine();
         handleShare(getIntent());
@@ -954,7 +962,8 @@ public class MainActivity extends Activity {
         if (queueHint != null) queueHint.setVisibility(any ? View.VISIBLE : View.GONE);
         boolean clearable = false;
         for (Task tk : tasks)
-            if ("done".equals(tk.state) || "failed".equals(tk.state)) clearable = true;
+            if ("done".equals(tk.state) || "failed".equals(tk.state)
+                    || "cancelled".equals(tk.state)) clearable = true;
         if (queueClearBtn != null)
             queueClearBtn.setVisibility(clearable ? View.VISIBLE : View.GONE);
     }
@@ -1023,7 +1032,7 @@ public class MainActivity extends Activity {
         if (tk.rowWrap != null && queueBox != null) queueBox.removeView(tk.rowWrap);
         removeHistoryLine(cleanTitle(tk.title) + " · " + tk.label);
         removeHistoryLine(tk.title + " · " + tk.label);
-        refreshQueueHead(); renderHistory();
+        refreshQueueHead(); renderHistory(); syncService(true);
         toast(t("已删除记录，文件还在下载目录",
                 "Record deleted. The file is still in Downloads"));
     }
@@ -1035,7 +1044,8 @@ public class MainActivity extends Activity {
             .setPositiveButton(t("清空", "Clear"), (d, w) -> {
                 java.util.List<Task> gone = new ArrayList<>();
                 for (Task tk : tasks)
-                    if ("done".equals(tk.state) || "failed".equals(tk.state)) gone.add(tk);
+                    if ("done".equals(tk.state) || "failed".equals(tk.state)
+                        || "cancelled".equals(tk.state)) gone.add(tk);
                 for (Task tk : gone) {
                     tk.removed = true; tasks.remove(tk);
                     if (tk.rowWrap != null && queueBox != null)
@@ -1082,12 +1092,50 @@ public class MainActivity extends Activity {
             .setNegativeButton(t("取消", "Cancel"), null)
             .show();
     }
-    void toggleTask(Task tk) {
+    void pauseTask(Task tk) {
         if ("running".equals(tk.state) || "queued".equals(tk.state)) {
             tk.state = "paused";
-            YoutubeDL.getInstance().destroyProcessById("ox" + tk.id);
-            refreshRow(tk);
-        } else if ("paused".equals(tk.state) || "failed".equals(tk.state)) {
+            try { YoutubeDL.getInstance().destroyProcessById("ox" + tk.id); }
+            catch (Throwable ignored) {}
+            refreshRow(tk); syncService(true);
+        }
+    }
+    void cancelTask(Task tk) {
+        tk.state = "cancelled";
+        try { YoutubeDL.getInstance().destroyProcessById("ox" + tk.id); }
+        catch (Throwable ignored) {}
+        refreshRow(tk); syncService(true);
+    }
+    long lastSync = 0;
+    // Foreground service mirrors the first active task; stops when the
+    // queue has nothing running/queued/paused, so it never idles.
+    void syncService(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastSync < 1000) return;
+        lastSync = now;
+        Task cur = null; int active = 0;
+        for (Task tk : tasks) {
+            if ("running".equals(tk.state) || "queued".equals(tk.state)) {
+                active++; if (cur == null) cur = tk;
+            } else if ("paused".equals(tk.state) && cur == null) cur = tk;
+        }
+        if (cur == null) { DownloadService.stop(this); return; }
+        boolean paused = "paused".equals(cur.state);
+        String text = paused ? t("已暂停", "Paused")
+            : (cur.pct < 0 ? t("下载中…", "Downloading…")
+               : String.format("%.1f%%", cur.pct))
+              + (cur.speed.isEmpty() ? "" : " · " + cur.speed)
+              + (active > 1 ? " · " + active + t(" 个任务", " tasks") : "");
+        try {
+            DownloadService.update(this, cleanTitle(cur.title), text,
+                    cur.pct < 0 ? -1 : (int) cur.pct, cur.id, paused, en);
+        } catch (Throwable ignored) {}
+    }
+    void toggleTask(Task tk) {
+        if ("running".equals(tk.state) || "queued".equals(tk.state)) {
+            pauseTask(tk);
+        } else if ("paused".equals(tk.state) || "failed".equals(tk.state)
+                || "cancelled".equals(tk.state)) {
             runTask(tk);
         }
     }
@@ -1104,6 +1152,7 @@ public class MainActivity extends Activity {
                         + (tk.speed.isEmpty() ? "" : " · " + tk.speed)
                         + (tk.eta > 0 ? " · " + t("剩 ", "") + fmtDur((int) tk.eta) : ""); break;
                 case "paused": s = t("已暂停", "Paused"); break;
+                case "cancelled": s = t("已取消", "Cancelled"); break;
                 case "done": s = "\u2713 " + t("完成", "Done")
                         + (tk.sizeLabel.isEmpty() ? "" : " · " + tk.sizeLabel)
                         + " · " + tk.msg; break;
@@ -1119,6 +1168,7 @@ public class MainActivity extends Activity {
                     ? t("暂停", "Pause")
                     : "done".equals(tk.state) ? t("打开", "Open") : t("继续", "Resume"));
             if ("done".equals(tk.state)) tk.btn.setOnClickListener(v -> openSaved(tk));
+            else tk.btn.setOnClickListener(v -> toggleTask(tk));
         });
     }
     void openSaved(Task tk) {
@@ -1130,7 +1180,7 @@ public class MainActivity extends Activity {
         catch (Exception e) { setStatus(t("没有可打开的应用", "No app to open it"), danger); }
     }
     void runTask(Task tk) {
-        tk.state = "running"; tk.msg = ""; refreshRow(tk);
+        tk.state = "running"; tk.msg = ""; refreshRow(tk); syncService(true);
         pool.execute(() -> {
             try {
                 if ("direct".equals(tk.format)) { downloadDirect(tk); return; }
@@ -1154,15 +1204,16 @@ public class MainActivity extends Activity {
                     tk.pct = pct; tk.eta = eta;
                     if (line != null && line.contains("/s"))
                         for (String w : line.split("\\s+")) if (w.endsWith("/s")) tk.speed = w;
-                    refreshRow(tk);
+                    refreshRow(tk); syncService(false);
                     return kotlin.Unit.INSTANCE;
                 });
                 finishTask(tk, newestFile());
             } catch (YoutubeDL.CanceledException e) {
-                if (!"paused".equals(tk.state)) tk.state = "paused";
-                refreshRow(tk);
+                if (!"paused".equals(tk.state) && !"cancelled".equals(tk.state))
+                    tk.state = "paused";
+                refreshRow(tk); syncService(true);
             } catch (Throwable e) {
-                if ("paused".equals(tk.state)) { refreshRow(tk); return; }
+                if ("paused".equals(tk.state) || "cancelled".equals(tk.state)) { refreshRow(tk); syncService(true); return; }
                 String em = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
                 boolean ytDl = tk.url.contains("youtube.com") || tk.url.contains("youtu.be");
                 if (ytDl && tk.clientIdx < YT_CLIENTS.length - 1
@@ -1196,7 +1247,7 @@ public class MainActivity extends Activity {
                     tk.msg = t("换个方式重试中…", "Retrying another way…");
                     refreshRow(tk); runTask(tk); return;
                 }
-                tk.state = "failed"; tk.msg = friendly(e.getMessage()); refreshRow(tk);
+                tk.state = "failed"; tk.msg = friendly(e.getMessage()); refreshRow(tk); syncService(true);
             }
         });
     }
@@ -1220,7 +1271,7 @@ public class MainActivity extends Activity {
             byte[] buf = new byte[65536]; int n;
             long done = append ? have : 0, t0 = System.currentTimeMillis();
             while ((n = in.read(buf)) > 0) {
-                if ("paused".equals(tk.state)) return;
+                if ("paused".equals(tk.state) || "cancelled".equals(tk.state)) return;
                 out.write(buf, 0, n); done += n;
                 if (total > 0) tk.pct = done * 100f / total;
                 long dt = System.currentTimeMillis() - t0;
@@ -1228,7 +1279,7 @@ public class MainActivity extends Activity {
                     tk.speed = fmtSize(done * 1000 / dt) + "/s";
                     tk.eta = total > done ? (total - done) * dt / Math.max(1, done) / 1000 : -1;
                 }
-                refreshRow(tk);
+                refreshRow(tk); syncService(false);
             }
         }
         finishTask(tk, f);
@@ -1266,7 +1317,7 @@ public class MainActivity extends Activity {
                 : t("已存 ", "Saved to ") + savedWhere
                   + (fellBack ? t("（所选目录不可用）", " (chosen folder unavailable)") : "");
         addHistory(cleanTitle(tk.title) + " · " + tk.label);
-        refreshRow(tk); notifyDone(tk);
+        refreshRow(tk); notifyDone(tk); syncService(true);
     }
     void copyTo(File f, Uri uri) throws Exception {
         try (InputStream in = new FileInputStream(f);
