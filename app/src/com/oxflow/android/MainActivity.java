@@ -77,6 +77,14 @@ public class MainActivity extends Activity {
     volatile boolean parsing = false;
     List<Task> tasks = Collections.synchronizedList(new ArrayList<Task>());
     int taskSeq = 0;
+    final Handler statsHandler = new Handler(Looper.getMainLooper());
+    /** Anonymous heartbeat tick: foreground only, every 5 minutes. */
+    final Runnable statsTicker = new Runnable() {
+        @Override public void run() {
+            sendAnonymousHeartbeat();
+            statsHandler.postDelayed(this, AnonymousStats.HEARTBEAT_INTERVAL_MS);
+        }
+    };
 
     static class Task {
         int id; String title, url, format, label; boolean audio; int cap; boolean hlsTried;
@@ -111,6 +119,7 @@ public class MainActivity extends Activity {
         try { buildUi(); } catch (Throwable e) { showFatal(e); return; }
         initEngine();
         handleShare(getIntent());
+        sendAnonymousHeartbeat();
     }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); handleShare(i); }
     void handleShare(Intent i) {
@@ -283,10 +292,87 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (ambient != null) ambient.start();
+        statsHandler.removeCallbacks(statsTicker);
+        sendAnonymousHeartbeat();
+        statsHandler.postDelayed(statsTicker,
+                AnonymousStats.HEARTBEAT_INTERVAL_MS);
     }
     @Override protected void onPause() {
         if (ambient != null) ambient.stop();
+        statsHandler.removeCallbacks(statsTicker);
         super.onPause();
+    }
+
+    // ---------- anonymous usage heartbeat (no visible UI entry) ----------
+    // Random device id + app + version + platform + emulator boolean only;
+    // no account/location/model/usage content. Silent on failure.
+    // Author's own phone: long-press the OxFlow row in Settings > About
+    // to exclude/include this device (hidden switch, toast confirms).
+    boolean statsExcluded() {
+        try {
+            return AnonymousStats.resolveExcluded(false, false,
+                    sp.contains("stats_excluded"),
+                    sp.getBoolean("stats_excluded", false));
+        } catch (Throwable e) { return false; }
+    }
+    void toggleStatsExcluded() {
+        boolean next = !statsExcluded();
+        sp.edit().putBoolean("stats_excluded", next).apply();
+        toast(next ? t("本机已排除统计", "This device is excluded from stats")
+                   : t("本机已计入统计", "This device is counted in stats"));
+        if (!next) sendAnonymousHeartbeat();
+    }
+    void sendAnonymousHeartbeat() {
+        try {
+            if (sp == null) return;
+            String version = appVersion().replaceFirst("^v", "");
+            if (!AnonymousStats.validVersion(version)) return;
+            long now = System.currentTimeMillis();
+            long lastSent = 0, lastAttempt = 0;
+            try { lastSent = sp.getLong("stats_last_heartbeat_ms", 0); }
+            catch (Throwable ignored) {}
+            if (!AnonymousStats.shouldSend(statsExcluded(), lastSent, now)) return;
+            try { lastAttempt = sp.getLong("stats_last_attempt", 0); }
+            catch (Throwable ignored) {}
+            if (AnonymousStats.retryThrottled(lastAttempt, now)) return;
+            String deviceId = "";
+            try { deviceId = sp.getString("stats_device_id", ""); }
+            catch (Throwable ignored) {}
+            if (!AnonymousStats.validDeviceId(deviceId)) {
+                deviceId = UUID.randomUUID().toString();
+                sp.edit().putString("stats_device_id", deviceId).apply();
+            }
+            final String body = AnonymousStats.payload(deviceId, version,
+                    AnonymousStats.isEmulator(Build.FINGERPRINT, Build.MODEL,
+                            Build.MANUFACTURER, Build.BRAND, Build.DEVICE,
+                            Build.PRODUCT, Build.HARDWARE));
+            if (body == null) return;
+            sp.edit().putLong("stats_last_attempt", now).apply();
+            new Thread(() -> {
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL(
+                            AnonymousStats.HEARTBEAT_URL).openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(8000);
+                    c.setRequestMethod("POST");
+                    c.setRequestProperty("Content-Type", "application/json");
+                    c.setDoOutput(true);
+                    byte[] bytes = body.getBytes("UTF-8");
+                    c.setFixedLengthStreamingMode(bytes.length);
+                    OutputStream out = c.getOutputStream();
+                    out.write(bytes);
+                    out.close();
+                    if (c.getResponseCode() == 200) {
+                        sp.edit().putLong("stats_last_heartbeat_ms", now).apply();
+                    }
+                } catch (Throwable ignored) {
+                    // Silent: next foreground tick (5 min) retries.
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+            }, "anon-stats").start();
+        } catch (Throwable ignored) {}
     }
     static int shade(int c, float f) {
         return Color.rgb((int) (Color.red(c) * f), (int) (Color.green(c) * f), (int) (Color.blue(c) * f));
@@ -802,7 +888,12 @@ public class MainActivity extends Activity {
 
         col.addView(groupLabel(t("关于", "About")), lp(-1, -2, 22));
         LinearLayout g3 = groupCard();
-        g3.addView(settingRow("OxFlow", appVersion(), null));
+        View aboutRow = settingRow("OxFlow", appVersion(), null);
+        // Hidden author switch (no visible entry): long-press toggles
+        // whether this device counts in anonymous stats.
+        aboutRow.setLongClickable(true);
+        aboutRow.setOnLongClickListener(v -> { toggleStatsExcluded(); return true; });
+        g3.addView(aboutRow);
         col.addView(g3, lp(-1, -2, 8));
         return shell;
     }
