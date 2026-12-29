@@ -25,7 +25,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.1.5 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.1.6 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
     ProgressBar spinner;
     Button parseBtn;
     LinearLayout resultBox, formatsBox, queueBox, queueHead, historyBox, fmtRow;
-    TextView queueClearBtn, queueHint;
+    TextView queueClearBtn, queueHint, historyClearBtn;
     String actualTier = "";
     Button downloadBtn;
     static final int[] FMT_CAPS = {0, 1080, 720, 480, -1}; // 0=best, -1=audio
@@ -338,8 +338,38 @@ public class MainActivity extends Activity {
     }
 
     // ---------- UI ----------
+    /** Status/nav bars follow the app theme instead of system black. */
+    void applySystemBars() {
+        try {
+            android.view.Window w = getWindow();
+            w.setStatusBarColor(bg); w.setNavigationBarColor(bg);
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bg));
+            int flags = w.getDecorView().getSystemUiVisibility();
+            if (dark) flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            w.getDecorView().setSystemUiVisibility(flags);
+        } catch (Throwable ignored) {}
+    }
+    /** Dialogs follow the app theme; destructive action reads red. */
+    AlertDialog.Builder dialog() {
+        return new AlertDialog.Builder(this, dark
+                ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert);
+    }
+    void showDialog(AlertDialog.Builder b) {
+        AlertDialog d = b.create(); d.show();
+        try {
+            Button pos = d.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (pos != null) pos.setTextColor(danger);
+            Button neg = d.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (neg != null) neg.setTextColor(accent);
+        } catch (Throwable ignored) {}
+    }
     void buildUi() {
         palette();
+        applySystemBars();
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(bg);
         if (ambient != null) ambient.stop();
@@ -471,15 +501,17 @@ public class MainActivity extends Activity {
         urlBox.setHint(t("视频链接", "Video link"));
         urlBox.setTextColor(ink); urlBox.setHintTextColor(sub); urlBox.setTextSize(16);
         urlBox.setBackground(null); urlBox.setSingleLine(true);
+        urlBox.setHighlightColor((accent & 0x00FFFFFF) | 0x55000000);
         urlBox.setMinHeight(dp(52)); urlBox.setPadding(0, dp(12), dp(6), dp(12));
         urlBox.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         urlBox.setOnEditorActionListener((v, a, e) -> { parse(); return true; });
         box.addView(urlBox, new LinearLayout.LayoutParams(0, -2, 1));
         clearBtn = tv("✕", 15, sub, false); clearBtn.setGravity(Gravity.CENTER);
+        clearBtn.setContentDescription(t("清空链接", "Clear link"));
         clearBtn.setClickable(true); clearBtn.setBackground(pressBg(dark ? 0xFF232D3A : 0xFFEDF1F6, 999));
         clearBtn.setVisibility(View.GONE);
         clearBtn.setOnClickListener(v -> { urlBox.setText(""); hideResult(); });
-        box.addView(clearBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        box.addView(clearBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         urlBox.addTextChangedListener(new TextWatcher() {
             public void afterTextChanged(Editable s) {
                 clearBtn.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
@@ -507,7 +539,7 @@ public class MainActivity extends Activity {
                 } else setStatus(t("剪贴板是空的", "Clipboard is empty"), danger);
             } else setStatus(t("剪贴板是空的", "Clipboard is empty"), danger);
         });
-        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-2, dp(40)); pp.leftMargin = dp(6);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-2, dp(44)); pp.leftMargin = dp(6);
         box.addView(paste, pp);
         col.addView(box, lp(-1, -2, 6));
 
@@ -526,6 +558,7 @@ public class MainActivity extends Activity {
         // status line: spinner + one short line, fixed height so nothing jumps
         LinearLayout stRow = new LinearLayout(this); stRow.setGravity(Gravity.CENTER_VERTICAL);
         spinner = new ProgressBar(this); spinner.setVisibility(View.GONE);
+        spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(accent));
         stRow.addView(spinner, new LinearLayout.LayoutParams(dp(18), dp(18)));
         status = tv("", 13, sub, false);
         LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(0, -2, 1); stp.leftMargin = dp(8);
@@ -554,11 +587,11 @@ public class MainActivity extends Activity {
         queueClearBtn.setPadding(dp(16), 0, dp(16), 0);
         queueClearBtn.setContentDescription(t("清空已完成和失败记录", "Clear finished records"));
         queueClearBtn.setOnClickListener(v -> confirmClearQueue());
-        queueHead.addView(queueClearBtn, new LinearLayout.LayoutParams(-2, dp(40)));
+        queueHead.addView(queueClearBtn, new LinearLayout.LayoutParams(-2, dp(44)));
         queueHead.setVisibility(tasks.isEmpty() ? View.GONE : View.VISIBLE);
         col.addView(queueHead, lp(-1, -2, 26));
-        queueHint = tv(t("拖 ⠿ 排序 · 左划删除记录 · 删除记录不删已下载文件",
-                "Drag ⠿ to reorder · swipe left to delete · files are kept"), 12, sub, false);
+        queueHint = tv(t("拖 ⋮⋮ 排序 · 左划删除记录 · 删除记录不删已下载文件",
+                "Drag ⋮⋮ to reorder · swipe left to delete · files are kept"), 12, sub, false);
         queueHint.setVisibility(tasks.isEmpty() ? View.GONE : View.VISIBLE);
         col.addView(queueHint, lp(-1, -2, 2));
         queueBox = new LinearLayout(this); queueBox.setOrientation(LinearLayout.VERTICAL);
@@ -601,11 +634,14 @@ public class MainActivity extends Activity {
         int sel = homeFmt();
         for (int i = 0; i < FMT_CAPS.length; i++) {
             final int idx = i;
+            // Actual tier alone fits the chip; "最高·1920p" clipped on
+            // narrow screens. The download button repeats the tier.
             String capText = (i == sel && !actualTier.isEmpty())
-                    ? fmtLabel(i) + "\u00b7" + actualTier : fmtLabel(i);
-            TextView c = tv(capText, capText.length() > 6 ? 12 : 14,
+                    ? actualTier : fmtLabel(i);
+            TextView c = tv(capText, capText.length() >= 6 ? 12 : 14,
                     i == sel ? onAccent : ink, i == sel);
-            c.setSingleLine(true);
+            c.setSingleLine(true); c.setEllipsize(TextUtils.TruncateAt.END);
+            c.setPadding(dp(2), 0, dp(2), 0);
             c.setGravity(Gravity.CENTER); c.setClickable(true); c.setFocusable(true);
             c.setBackground(i == sel ? null : outlineBg(999));
             c.setOnClickListener(v -> {
@@ -659,7 +695,8 @@ public class MainActivity extends Activity {
         LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(16), dp(14), dp(16), dp(4));
-        TextView back = iconBtn("←"); back.setOnClickListener(v -> showPage(homePage));
+        TextView back = iconBtn("←"); back.setContentDescription(t("返回", "Back"));
+        back.setOnClickListener(v -> showPage(homePage));
         top.addView(back);
         LinearLayout.LayoutParams bip = new LinearLayout.LayoutParams(dp(32), dp(32));
         bip.leftMargin = dp(10);
@@ -686,8 +723,9 @@ public class MainActivity extends Activity {
         clear.setGravity(Gravity.CENTER); clear.setClickable(true);
         clear.setBackground(pressBg(dark ? 0xFF1D2C3E : 0xFFE3EDF6, 999));
         clear.setPadding(dp(16), 0, dp(16), 0);
-        clear.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(40)));
+        clear.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(44)));
         clear.setOnClickListener(v -> confirmClearHistory());
+        historyClearBtn = clear;
         LinearLayout shell = subPage(t("历史", "History"), clear);
         LinearLayout col = (LinearLayout) shell.getTag();
         historyBox = new LinearLayout(this); historyBox.setOrientation(LinearLayout.VERTICAL);
@@ -699,6 +737,8 @@ public class MainActivity extends Activity {
         if (historyBox == null) return;
         historyBox.removeAllViews();
         String h = sp.getString("history", "");
+        if (historyClearBtn != null)
+            historyClearBtn.setVisibility(h.isEmpty() ? View.GONE : View.VISIBLE);
         if (h.isEmpty()) { historyBox.addView(tv(t("暂无记录", "No history yet"), 14, sub, false)); return; }
         historyBox.addView(tv(t("左划删除单条 · 删除记录不删已下载文件",
                 "Swipe left to delete · files are kept"), 12, sub, false), lp(-1, -2, 0));
@@ -708,7 +748,7 @@ public class MainActivity extends Activity {
             fg.setBackground(round(dark ? 0xFF161E29 : 0xFFF2F6FA, 12));
             TextView v = tv(cleanTitle(hline), 15, ink, false);
             v.setMaxLines(2); v.setEllipsize(TextUtils.TruncateAt.END);
-            v.setPadding(dp(4), dp(12), dp(4), dp(12));
+            v.setPadding(dp(14), dp(12), dp(14), dp(12));
             fg.addView(v);
             View d = new View(this); d.setBackgroundColor(line);
             fg.addView(d, new LinearLayout.LayoutParams(-1, dp(1)));
@@ -748,6 +788,10 @@ public class MainActivity extends Activity {
         }));
         g2.addView(divider());
         View motionRow = settingRow(t("动效", "Motion"), motionLabel(), v -> {
+            if (systemMotionOff()) {
+                toast(t("系统动画已关，动效跟随系统", "Motion follows the system setting"));
+                return;
+            }
             sp.edit().putBoolean("motion", !sp.getBoolean("motion", true)).apply();
             if (motionValue != null) motionValue.setText(motionLabel());
             if (ambient != null) { if (motionOn()) ambient.start(); else ambient.stop(); }
@@ -779,9 +823,23 @@ public class MainActivity extends Activity {
     View settingRow(String label, String value, View.OnClickListener click) {
         LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL);
         r.setMinimumHeight(dp(56)); r.setPadding(dp(4), 0, dp(4), 0);
-        if (click != null) { r.setClickable(true); r.setBackground(pressBg(card, 10)); r.setOnClickListener(click); addPressScale(r); }
-        r.addView(tv(label, 16, ink, false), new LinearLayout.LayoutParams(0, -2, 1));
-        if (!value.isEmpty()) r.addView(tv(value, 14, sub, false));
+        if (click != null) {
+            r.setClickable(true);
+            StateListDrawable rowBg = new StateListDrawable();
+            rowBg.addState(new int[]{android.R.attr.state_pressed},
+                    round(dark ? 0xFF232D3A : 0xFFE7EDF4, 10));
+            rowBg.addState(new int[]{}, round(0x00000000, 10));
+            r.setBackground(rowBg); r.setOnClickListener(click); addPressScale(r);
+        }
+        TextView lb = tv(label, 16, ink, false);
+        lb.setSingleLine(true); lb.setEllipsize(TextUtils.TruncateAt.END);
+        r.addView(lb, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!value.isEmpty()) {
+            TextView vv = tv(value, 14, sub, false);
+            vv.setSingleLine(true); vv.setEllipsize(TextUtils.TruncateAt.END);
+            vv.setMaxWidth(dp(170));
+            r.addView(vv);
+        }
         if (click != null) {
             TextView chev = tv("  ›", 18, sub, false); r.addView(chev);
         }
@@ -797,7 +855,7 @@ public class MainActivity extends Activity {
         String[] items = custom
             ? new String[]{t("选择文件夹", "Choose folder"), t("恢复默认下载目录", "Reset to Download folder")}
             : new String[]{t("选择文件夹", "Choose folder")};
-        new AlertDialog.Builder(this)
+        dialog()
             .setTitle(t("下载目录", "Save to"))
             .setItems(items, (d, w) -> {
                 if (w == 1) {
@@ -814,7 +872,7 @@ public class MainActivity extends Activity {
                         showPage(homePage);
                     }
                 }
-            }).show();
+            }).create().show();
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -1015,6 +1073,7 @@ public class MainActivity extends Activity {
         setParsePrimary(false);
         titleView.setText(t("解析失败", "Parse failed"));
         metaView.setText(msg); metaView.setTextColor(danger);
+        metaView.setVisibility(View.VISIBLE);
         formatsBox.removeAllViews();
         boolean yt = url.contains("youtube.com") || url.contains("youtu.be");
         if (yt && (botBlocked || hasYtLogin())) {
@@ -1108,6 +1167,7 @@ public class MainActivity extends Activity {
             meta.append(fmtDur(vi.getDuration()));
         }
         metaView.setText(meta.toString()); metaView.setTextColor(sub);
+        metaView.setVisibility(meta.length() == 0 ? View.GONE : View.VISIBLE);
         formatsBox.removeAllViews();
         TreeMap<Integer, VideoFormat> byH = new TreeMap<>(Collections.reverseOrder());
         if (vi.getFormats() != null) for (VideoFormat f : vi.getFormats()) {
@@ -1213,7 +1273,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
         bp.leftMargin = dp(8);
         head.addView(badge, bp);
-        TextView handle = tv("\u2807", 18, sub, true);
+        TextView handle = tv("\u22ee\u22ee", 16, sub, true);
         handle.setGravity(Gravity.CENTER);
         handle.setContentDescription(t("拖动排序", "Drag to reorder"));
         LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(dp(44), dp(44));
@@ -1223,6 +1283,7 @@ public class MainActivity extends Activity {
         tk.bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         tk.bar.setMax(1000);
         tk.bar.getProgressDrawable().setColorFilter(accentFill, PorterDuff.Mode.SRC_IN);
+        tk.bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(line));
         r.addView(tk.bar, lp(-1, dp(6), 8));
         LinearLayout br = new LinearLayout(this); br.setGravity(Gravity.CENTER_VERTICAL);
         tk.rowPct = tv("", 15, accent, true);
@@ -1231,12 +1292,12 @@ public class MainActivity extends Activity {
         br.addView(tk.rowPct, new LinearLayout.LayoutParams(-2, -2));
         tk.rowMeta = tv("", 13, sub, false);
         tk.rowMeta.setFontFeatureSettings("tnum");
-        tk.rowMeta.setMaxLines(1); tk.rowMeta.setEllipsize(TextUtils.TruncateAt.END);
+        tk.rowMeta.setMaxLines(3); tk.rowMeta.setEllipsize(TextUtils.TruncateAt.END);
         br.addView(tk.rowMeta, new LinearLayout.LayoutParams(0, -2, 1));
         tk.btn = btn(t("暂停", "Pause"), false);
         tk.btn.setTextSize(14);
         tk.btn.setOnClickListener(v -> toggleTask(tk));
-        LinearLayout.LayoutParams btnp = new LinearLayout.LayoutParams(dp(72), dp(44));
+        LinearLayout.LayoutParams btnp = new LinearLayout.LayoutParams(dp(84), dp(44));
         btnp.leftMargin = dp(8);
         br.addView(tk.btn, btnp);
         r.addView(br, lp(-1, -2, 4));
@@ -1413,7 +1474,7 @@ public class MainActivity extends Activity {
                 "Record deleted. The file is still in Downloads"));
     }
     void confirmClearQueue() {
-        new AlertDialog.Builder(this)
+        showDialog(dialog()
             .setTitle(t("清空记录", "Clear records"))
             .setMessage(t("清空已完成和失败的记录？已下载文件不会删，下载中的保留。",
                     "Clear finished and failed records? Downloaded files are kept; active downloads stay."))
@@ -1433,8 +1494,7 @@ public class MainActivity extends Activity {
                 toast(t("已清空记录，文件还在下载目录",
                         "Records cleared. Files are still in Downloads"));
             })
-            .setNegativeButton(t("取消", "Cancel"), null)
-            .show();
+            .setNegativeButton(t("取消", "Cancel"), null));
     }
     void removeHistoryLine(String lineText) {
         String h = sp.getString("history", "");
@@ -1455,7 +1515,7 @@ public class MainActivity extends Activity {
     }
     void confirmClearHistory() {
         if (sp.getString("history", "").isEmpty()) return;
-        new AlertDialog.Builder(this)
+        showDialog(dialog()
             .setTitle(t("清空历史", "Clear history"))
             .setMessage(t("清空全部历史记录？已下载文件不会删。",
                     "Clear all history? Downloaded files are kept."))
@@ -1465,8 +1525,7 @@ public class MainActivity extends Activity {
                 toast(t("已清空记录，文件还在下载目录",
                         "Records cleared. Files are still in Downloads"));
             })
-            .setNegativeButton(t("取消", "Cancel"), null)
-            .show();
+            .setNegativeButton(t("取消", "Cancel"), null));
     }
     void pauseTask(Task tk) {
         if ("running".equals(tk.state) || "queued".equals(tk.state)) {
@@ -1519,7 +1578,8 @@ public class MainActivity extends Activity {
         ui(() -> {
             if (tk.bar == null || tk.removed) return;
             boolean active = "running".equals(tk.state) || "queued".equals(tk.state);
-            tk.bar.setVisibility(active ? View.VISIBLE : View.GONE);
+            tk.bar.setVisibility("failed".equals(tk.state) || "cancelled".equals(tk.state)
+                    ? View.GONE : View.VISIBLE);
             int barVal = tk.pct < 0 ? 0 : (int) (tk.pct * 10);
             if (motionOn()) tk.bar.setProgress(barVal, true);
             else tk.bar.setProgress(barVal);
@@ -1810,7 +1870,7 @@ public class MainActivity extends Activity {
     void ytLoginRow() {
         refreshYtLoginRow();
         if (!hasYtLogin()) { openYtLogin(""); return; }
-        new AlertDialog.Builder(this)
+        showDialog(dialog()
             .setTitle(t("YouTube 登录", "YouTube sign-in"))
             .setMessage(t("已登录（本机 " + deviceName() + "），下载被拦时自动用。清除后下次被拦要再登一次",
                     "Signed in on this " + deviceName() + ". Clearing means signing in again next time"))
@@ -1818,8 +1878,7 @@ public class MainActivity extends Activity {
                 clearYtLogin(); refreshYtLoginRow(); rebuild();
                 setStatus(t("已清除登录", "Sign-in cleared"), sub);
             })
-            .setNegativeButton(t("取消", "Cancel"), null)
-            .show();
+            .setNegativeButton(t("取消", "Cancel"), null));
     }
     void clearYtLogin() {
         try { ytCookieFile().delete(); } catch (Throwable ignored) {}
@@ -1833,7 +1892,8 @@ public class MainActivity extends Activity {
         shell.setBackgroundColor(bg);
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(16), dp(14), dp(16), dp(4));
-        TextView back = iconBtn("\u2190"); back.setOnClickListener(v -> showPage(homePage));
+        TextView back = iconBtn("\u2190"); back.setContentDescription(t("返回", "Back"));
+        back.setOnClickListener(v -> showPage(homePage));
         top.addView(back);
         TextView nm = tv(t("登录 YouTube", "Sign in to YouTube"), 19, ink, true);
         LinearLayout.LayoutParams nmp = new LinearLayout.LayoutParams(-2, -2); nmp.leftMargin = dp(10);
@@ -1871,7 +1931,7 @@ public class MainActivity extends Activity {
         Button done = btn(t("登录好了", "I'm signed in"), true); done.setTextSize(16);
         done.setOnClickListener(v -> {
             if (saveYtCookies()) finishYtLogin();
-            else setStatus(t("还没登录完成，登完再点", "Sign-in not finished yet"), danger);
+            else toast(t("还没登录完成，登完再点", "Sign-in not finished yet"));
         });
         bottom.addView(done, new LinearLayout.LayoutParams(-1, dp(54)));
         shell.addView(bottom);
