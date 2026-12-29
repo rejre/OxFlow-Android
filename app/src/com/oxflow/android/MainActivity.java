@@ -25,7 +25,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.1.4 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.1.5 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
@@ -34,7 +34,6 @@ public class MainActivity extends Activity {
     boolean dark, en;
     int bg, card, ink, sub, line, accent, accentFill, onAccent = 0xFFFFFFFF, danger;
     AmbientView ambient;
-    ImageView watermark;
     FrameLayout fmtWrap; View fmtIndicator; boolean fmtPlaced, fmtAnimating, homeEntered;
     LinearLayout homeCol;
     TextView motionValue;
@@ -346,8 +345,6 @@ public class MainActivity extends Activity {
         if (ambient != null) ambient.stop();
         ambient = new AmbientView();
         frame.addView(ambient, new FrameLayout.LayoutParams(-1, -1));
-        watermark = buildWatermark();
-        frame.addView(watermark);
         homePage = buildHome(); historyPage = buildHistory(); settingsPage = buildSettings();
         loginPage = buildLogin();
         frame.addView(homePage, new FrameLayout.LayoutParams(-1, -1));
@@ -358,7 +355,6 @@ public class MainActivity extends Activity {
         loginPage.setVisibility(View.GONE);
         setContentView(frame);
         ambient.start();
-        refreshWatermark(false);
         if (info != null) showInfo(info);
         refreshEngineStatus();
         staggerHomeOnce();
@@ -371,8 +367,6 @@ public class MainActivity extends Activity {
         if (page == 1) showPage(historyPage); else if (page == 2) showPage(settingsPage);
     }
     void showPage(View p) {
-        if (watermark != null)
-            watermark.setVisibility(p == homePage ? View.VISIBLE : View.GONE);
         if (p == settingsPage) refreshYtLoginRow();
         homePage.setVisibility(p == homePage ? View.VISIBLE : View.GONE);
         historyPage.setVisibility(p == historyPage ? View.VISIBLE : View.GONE);
@@ -409,42 +403,6 @@ public class MainActivity extends Activity {
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
         iv.setContentDescription("OxFlow");
         return iv;
-    }
-    /** Faint bull watermark centred in the home empty area: the existing
-     *  transparent foreground artwork, cropped of its clear margins only
-     *  (never redrawn), aspect kept, under every card and button, touch
-     *  passes through. Fades further back once a result or queue shows. */
-    ImageView buildWatermark() {
-        ImageView iv = new ImageView(this);
-        try {
-            Bitmap src = BitmapFactory.decodeResource(getResources(),
-                    R.drawable.ic_launcher_foreground);
-            int x = (int) (src.getWidth() * 0.24f), y = (int) (src.getHeight() * 0.28f);
-            int w = (int) (src.getWidth() * 0.52f), h = (int) (src.getHeight() * 0.44f);
-            iv.setImageBitmap(Bitmap.createBitmap(src, x, y, w, h));
-        } catch (Throwable t) {
-            iv.setImageResource(R.drawable.ic_launcher_foreground);
-        }
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iv.setAlpha(watermarkAlpha());
-        iv.setClickable(false); iv.setFocusable(false);
-        iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(252), dp(214));
-        lp.gravity = Gravity.CENTER;
-        iv.setLayoutParams(lp);
-        iv.setTranslationY(dp(38));
-        return iv;
-    }
-    float watermarkAlpha() { return dark ? 0.09f : 0.06f; }
-    void refreshWatermark(boolean animate) {
-        if (watermark == null) return;
-        boolean busy = (resultBox != null && resultBox.getVisibility() == View.VISIBLE)
-                || !tasks.isEmpty();
-        float target = watermarkAlpha() * (busy ? 0.35f : 1f);
-        if (animate && motionOn())
-            watermark.animate().alpha(target).setDuration(250)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
-        else { watermark.animate().cancel(); watermark.setAlpha(target); }
     }
     // swipe right / system back: subpage -> home first; home -> exit
     float touchX, touchY; boolean swipeTracking;
@@ -627,7 +585,6 @@ public class MainActivity extends Activity {
     void hideResult() {
         actualTier = "";
         if (resultBox != null) resultBox.setVisibility(View.GONE);
-        refreshWatermark(true);
         setParsePrimary(true);
         buildFmtRow();
     }
@@ -1055,7 +1012,6 @@ public class MainActivity extends Activity {
     void showFailure(String url, String msg) { showFailure(url, msg, false); }
     void showFailure(String url, String msg, boolean botBlocked) {
         resultBox.setVisibility(View.VISIBLE);
-        refreshWatermark(true);
         setParsePrimary(false);
         titleView.setText(t("解析失败", "Parse failed"));
         metaView.setText(msg); metaView.setTextColor(danger);
@@ -1377,7 +1333,6 @@ public class MainActivity extends Activity {
         });
     }
     void refreshQueueHead() {
-        refreshWatermark(true);
         boolean any = !tasks.isEmpty();
         if (queueHead != null) queueHead.setVisibility(any ? View.VISIBLE : View.GONE);
         if (queueHint != null) queueHint.setVisibility(any ? View.VISIBLE : View.GONE);
