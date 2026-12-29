@@ -1,5 +1,6 @@
 package com.oxflow.android;
 
+import android.animation.*;
 import android.app.*;
 import android.content.*;
 import android.graphics.*;
@@ -7,6 +8,7 @@ import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.provider.DocumentsContract;
 import android.database.Cursor;
 import android.text.*;
@@ -23,14 +25,18 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * OxFlow Android v1.1.2 — minimal, Seal-inspired restraint (layout idea only).
+ * OxFlow Android v1.1.3 — minimal, Seal-inspired restraint (layout idea only).
  * Home: title + one link box + parse button. Queue on home, history/settings
  * behind top icons. No cover image, no promo copy, no login flow: public
  * content downloads directly; failures show one readable line.
  */
 public class MainActivity extends Activity {
     boolean dark, en;
-    int bg, card, ink, sub, line, accent, onAccent = 0xFFFFFFFF, danger;
+    int bg, card, ink, sub, line, accent, accentFill, onAccent = 0xFFFFFFFF, danger;
+    AmbientView ambient;
+    FrameLayout fmtWrap; View fmtIndicator; boolean fmtPlaced, fmtAnimating, homeEntered;
+    LinearLayout homeCol;
+    TextView motionValue;
     SharedPreferences sp;
     EditText urlBox;
     TextView status, titleView, metaView, clearBtn;
@@ -77,8 +83,9 @@ public class MainActivity extends Activity {
         String client; int clientIdx;
         volatile float pct = -1; volatile long eta = -1;
         volatile String state = "queued", msg = "", speed = "";
-        TextView rowMeta; ProgressBar bar; Button btn; Uri savedUri;
+        TextView rowMeta, rowPct; ProgressBar bar; Button btn; Uri savedUri;
         View rowWrap; volatile boolean removed; String sizeLabel = "";
+        int shownPct = -1; ValueAnimator pctAnim;
     }
 
     String t(String zh, String e) { return en ? e : zh; }
@@ -190,9 +197,96 @@ public class MainActivity extends Activity {
     // ---------- palette / drawables (press feedback on everything) ----------
     void palette() {
         if (dark) { bg = 0xFF10151C; card = 0xFF1A212C; ink = 0xFFF2F5F8; sub = 0xFFA9BAC9;
-            line = 0xFF2C3745; accent = 0xFF3E7CB1; danger = 0xFFFF8A7A; }
+            line = 0xFF2C3745; accent = 0xFF6FA8D8; accentFill = 0xFF35709F; danger = 0xFFFF8A7A; }
         else { bg = 0xFFF7F8FA; card = 0xFFFFFFFF; ink = 0xFF141C26; sub = 0xFF55677A;
-            line = 0xFFD6DEE7; accent = 0xFF2E5E8C; danger = 0xFFC0392B; }
+            line = 0xFFD6DEE7; accent = 0xFF2E5E8C; accentFill = 0xFF2E5E8C; danger = 0xFFC0392B; }
+    }
+    /** Motion runs only when the in-app switch and the system both allow it. */
+    boolean motionOn() {
+        float scale = 1f;
+        try {
+            scale = Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        } catch (Throwable ignored) {}
+        return MotionLogic.effectiveMotion(sp.getBoolean("motion", true), scale);
+    }
+    boolean systemMotionOff() {
+        try {
+            return Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        } catch (Throwable e) { return false; }
+    }
+    /** Translucent glass surface: tint + hairline highlight, no refraction. */
+    GradientDrawable glassBg(int r) {
+        GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                dark ? new int[]{0xE62A3544, 0xD91A212C}
+                     : new int[]{0xF2FFFFFF, 0xE6F2F6FA});
+        g.setCornerRadius(dp(r));
+        g.setStroke(dp(1), dark ? 0xFF3A4A5E : 0xFFD6DEE7);
+        return g;
+    }
+    /** Press feedback: scale to 0.96, never on disabled views. */
+    void addPressScale(View v) {
+        v.setOnTouchListener((view, e) -> {
+            if (!motionOn() || !view.isEnabled()) return false;
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN)
+                view.animate().scaleX(0.96f).scaleY(0.96f).setDuration(150)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+            else if (e.getActionMasked() == MotionEvent.ACTION_UP
+                    || e.getActionMasked() == MotionEvent.ACTION_CANCEL)
+                view.animate().scaleX(1f).scaleY(1f).setDuration(150)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+            return false;
+        });
+    }
+    /**
+     * Slow ambient light behind every page: two soft colour glows drifting
+     * on an 18s loop. Only light moves — no blur or refraction passes, so
+     * downloads never pay for it. Stops in background / reduced motion.
+     */
+    class AmbientView extends View {
+        float phase = 0f; ValueAnimator anim;
+        AmbientView() { super(MainActivity.this); }
+        void start() {
+            if (!motionOn()) { stop(); invalidate(); return; }
+            if (anim != null && anim.isRunning()) return;
+            anim = ValueAnimator.ofFloat(0f, 1f);
+            anim.setDuration(18000);
+            anim.setRepeatCount(ValueAnimator.INFINITE);
+            anim.setRepeatMode(ValueAnimator.REVERSE);
+            anim.setInterpolator(new android.view.animation.LinearInterpolator());
+            anim.addUpdateListener(a -> { phase = (float) a.getAnimatedValue(); invalidate(); });
+            anim.start();
+        }
+        void stop() { if (anim != null) { anim.cancel(); anim = null; } }
+        @Override protected void onDraw(Canvas c) {
+            c.drawColor(bg);
+            int w = getWidth(), h = getHeight();
+            if (w == 0 || h == 0) return;
+            float t = phase;
+            glow(c, w * (0.18f + 0.22f * t), h * 0.10f, w * 0.85f,
+                    dark ? 0x5535709F : 0x2E7FB2D9);
+            glow(c, w * (0.92f - 0.20f * t), h * (0.42f + 0.10f * t), w * 0.75f,
+                    dark ? 0x3D2E5E8C : 0x24B8D4EE);
+            glow(c, w * 0.30f, h * (0.98f - 0.08f * t), w * 0.9f,
+                    dark ? 0x2A1D2C3E : 0x1AE3EDF6);
+        }
+        void glow(Canvas c, float cx, float cy, float r, int color) {
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setShader(new RadialGradient(cx, cy, r,
+                    new int[]{color, color & 0x00FFFFFF},
+                    new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+            c.drawCircle(cx, cy, r, p);
+        }
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if (ambient != null) ambient.start();
+    }
+    @Override protected void onPause() {
+        if (ambient != null) ambient.stop();
+        super.onPause();
     }
     static int shade(int c, float f) {
         return Color.rgb((int) (Color.red(c) * f), (int) (Color.green(c) * f), (int) (Color.blue(c) * f));
@@ -212,7 +306,7 @@ public class MainActivity extends Activity {
         StateListDrawable s = new StateListDrawable();
         GradientDrawable pressed = round(dark ? 0xFF232D3A : 0xFFE7EDF4, r);
         pressed.setStroke(dp(1), accent);
-        GradientDrawable normal = round(card, r); normal.setStroke(dp(1), line);
+        GradientDrawable normal = glassBg(r);
         s.addState(new int[]{android.R.attr.state_pressed}, pressed);
         s.addState(new int[]{}, normal);
         return s;
@@ -225,9 +319,10 @@ public class MainActivity extends Activity {
         Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextSize(15);
         if (primary) b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextColor(primary ? onAccent : ink);
-        b.setBackground(primary ? pressBg(accent, 14) : outlineBg(14));
+        b.setBackground(primary ? pressBg(accentFill, 14) : outlineBg(14));
         b.setStateListAnimator(null); b.setElevation(0);
         b.setMinHeight(dp(48)); b.setPadding(dp(12), 0, dp(12), 0);
+        addPressScale(b);
         return b;
     }
     TextView iconBtn(String glyph) {
@@ -235,6 +330,7 @@ public class MainActivity extends Activity {
         v.setGravity(Gravity.CENTER); v.setClickable(true); v.setFocusable(true);
         v.setBackground(pressBg(dark ? 0xFF1A212C : 0xFFEDF1F6, 999));
         v.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        addPressScale(v);
         return v;
     }
     LinearLayout.LayoutParams lp(int w, int h, int mt) {
@@ -246,6 +342,9 @@ public class MainActivity extends Activity {
         palette();
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(bg);
+        if (ambient != null) ambient.stop();
+        ambient = new AmbientView();
+        frame.addView(ambient, new FrameLayout.LayoutParams(-1, -1));
         homePage = buildHome(); historyPage = buildHistory(); settingsPage = buildSettings();
         loginPage = buildLogin();
         frame.addView(homePage, new FrameLayout.LayoutParams(-1, -1));
@@ -255,8 +354,10 @@ public class MainActivity extends Activity {
         historyPage.setVisibility(View.GONE); settingsPage.setVisibility(View.GONE);
         loginPage.setVisibility(View.GONE);
         setContentView(frame);
+        ambient.start();
         if (info != null) showInfo(info);
         refreshEngineStatus();
+        staggerHomeOnce();
     }
     void rebuild() {
         String u = urlBox == null ? "" : urlBox.getText().toString();
@@ -273,12 +374,32 @@ public class MainActivity extends Activity {
         if (loginPage != null) loginPage.setVisibility(p == loginPage ? View.VISIBLE : View.GONE);
     }
 
+    /** First entry only: home blocks rise in semantic order, 70ms apart. */
+    void staggerHomeOnce() {
+        if (homeEntered || homeCol == null) return;
+        homeEntered = true;
+        if (!motionOn()) return;
+        int step = 0;
+        for (int i = 0; i < homeCol.getChildCount(); i++) {
+            View v = homeCol.getChildAt(i);
+            if (v.getVisibility() != View.VISIBLE) continue;
+            v.setAlpha(0f); v.setTranslationY(dp(12));
+            v.animate().alpha(1f).translationY(0).setDuration(300)
+                    .setStartDelay(step++ * 70L)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                    .start();
+        }
+    }
     ImageView bullIcon(int sizeDp) {
         ImageView iv = new ImageView(this);
         iv.setImageResource(R.mipmap.ic_launcher);
-        GradientDrawable g = round(0xFFFFFFFF, 10); g.setStroke(dp(1), line);
+        GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xF2FFFFFF, 0xD9E8F0F7});
+        g.setCornerRadius(dp(10)); g.setStroke(dp(1), line);
         iv.setBackground(g); iv.setClipToOutline(true);
-        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        iv.setPadding(dp(2), dp(2), dp(2), dp(2));
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
         iv.setContentDescription("OxFlow");
         return iv;
@@ -338,7 +459,8 @@ public class MainActivity extends Activity {
 
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(22), dp(18), dp(22), dp(20));
+        col.setPadding(dp(22), dp(22), dp(22), dp(20));
+        homeCol = col;
         sv.addView(col);
         shell.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -389,10 +511,17 @@ public class MainActivity extends Activity {
         box.addView(paste, pp);
         col.addView(box, lp(-1, -2, 6));
 
-        // format choice on home, before parsing; remembered
+        // format choice on home, before parsing; remembered.
+        // A pill indicator slides under the chips to the selected format.
+        fmtWrap = new FrameLayout(this);
+        fmtIndicator = new View(this);
+        fmtIndicator.setBackground(round(accentFill, 999));
+        fmtPlaced = false;
+        fmtWrap.addView(fmtIndicator, new FrameLayout.LayoutParams(0, dp(44)));
         fmtRow = new LinearLayout(this);
+        fmtWrap.addView(fmtRow, new FrameLayout.LayoutParams(-1, dp(44)));
         buildFmtRow();
-        col.addView(fmtRow, lp(-1, dp(44), 12));
+        col.addView(fmtWrap, lp(-1, dp(44), 12));
 
         // status line: spinner + one short line, fixed height so nothing jumps
         LinearLayout stRow = new LinearLayout(this); stRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -428,13 +557,13 @@ public class MainActivity extends Activity {
         queueHead.addView(queueClearBtn, new LinearLayout.LayoutParams(-2, dp(40)));
         queueHead.setVisibility(tasks.isEmpty() ? View.GONE : View.VISIBLE);
         col.addView(queueHead, lp(-1, -2, 26));
-        queueHint = tv(t("左划删除记录 · 删除记录不删已下载文件",
-                "Swipe left to delete a record · files are kept"), 12, sub, false);
+        queueHint = tv(t("拖 ⠿ 排序 · 左划删除记录 · 删除记录不删已下载文件",
+                "Drag ⠿ to reorder · swipe left to delete · files are kept"), 12, sub, false);
         queueHint.setVisibility(tasks.isEmpty() ? View.GONE : View.VISIBLE);
         col.addView(queueHint, lp(-1, -2, 2));
         queueBox = new LinearLayout(this); queueBox.setOrientation(LinearLayout.VERTICAL);
         col.addView(queueBox, lp(-1, -2, 8));
-        for (Task tk : tasks) addTaskRow(tk);
+        for (Task tk : tasks) addTaskRow(tk, false);
 
         // bottom parse button: big, state always visible
         LinearLayout bottom = new LinearLayout(this);
@@ -450,7 +579,7 @@ public class MainActivity extends Activity {
      *  parse otherwise. */
     void setParsePrimary(boolean primary) {
         if (parseBtn == null) return;
-        parseBtn.setBackground(primary ? pressBg(accent, 14) : outlineBg(14));
+        parseBtn.setBackground(primary ? pressBg(accentFill, 14) : outlineBg(14));
         parseBtn.setTextColor(primary ? onAccent : ink);
     }
     void hideResult() {
@@ -465,29 +594,66 @@ public class MainActivity extends Activity {
         String c = title.replaceAll("#[^\\s#]+", " ").replaceAll("\\s+", " ").trim();
         return c.isEmpty() ? title.trim() : c;
     }
-    void buildFmtRow() {
+    void buildFmtRow() { buildFmtRow(false); }
+    void buildFmtRow(boolean animate) {
         if (fmtRow == null) return;
         fmtRow.removeAllViews();
         int sel = homeFmt();
         for (int i = 0; i < FMT_CAPS.length; i++) {
             final int idx = i;
             String capText = (i == sel && !actualTier.isEmpty())
-                    ? fmtLabel(i) + "·" + actualTier : fmtLabel(i);
+                    ? fmtLabel(i) + "\u00b7" + actualTier : fmtLabel(i);
             TextView c = tv(capText, capText.length() > 6 ? 12 : 14,
                     i == sel ? onAccent : ink, i == sel);
             c.setSingleLine(true);
             c.setGravity(Gravity.CENTER); c.setClickable(true); c.setFocusable(true);
-            c.setBackground(i == sel ? pressBg(accent, 999) : outlineBg(999));
+            c.setBackground(i == sel ? null : outlineBg(999));
             c.setOnClickListener(v -> {
                 actualTier = "";
                 sp.edit().putInt("homeFmt", idx).apply();
-                buildFmtRow();
+                buildFmtRow(true);
                 if (info != null && resultBox.getVisibility() == View.VISIBLE) showInfo(info);
             });
             LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, dp(44), 1);
             if (i > 0) cp.leftMargin = dp(8);
             fmtRow.addView(c, cp);
         }
+        placeFmtIndicator(sel, animate);
+    }
+    void placeFmtIndicator(int sel, boolean animate) {
+        if (fmtWrap == null || fmtIndicator == null || fmtRow == null) return;
+        fmtWrap.post(() -> {
+            if (sel < 0 || sel >= fmtRow.getChildCount()) return;
+            View chip = fmtRow.getChildAt(sel);
+            int x = chip.getLeft(), w = chip.getWidth();
+            if (w <= 0) return;
+            FrameLayout.LayoutParams ip =
+                    (FrameLayout.LayoutParams) fmtIndicator.getLayoutParams();
+            if (!animate && fmtAnimating) return; // let the slide finish
+            if (!fmtPlaced || !motionOn() || !animate) {
+                ip.width = w; ip.leftMargin = x;
+                fmtIndicator.setLayoutParams(ip);
+                fmtIndicator.setTranslationX(0);
+                fmtPlaced = true;
+                return;
+            }
+            int fromX = ip.leftMargin, fromW = ip.width;
+            fmtAnimating = true;
+            ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(300);
+            a.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            a.addUpdateListener(an -> {
+                float f = (float) an.getAnimatedValue();
+                ip.leftMargin = Math.round(fromX + (x - fromX) * f);
+                ip.width = Math.round(fromW + (w - fromW) * f);
+                fmtIndicator.setLayoutParams(ip);
+            });
+            a.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator an) { fmtAnimating = false; }
+                @Override public void onAnimationCancel(Animator an) { fmtAnimating = false; }
+            });
+            a.start();
+        });
     }
     LinearLayout subPage(String title, View right) {
         LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
@@ -539,7 +705,7 @@ public class MainActivity extends Activity {
         for (String hline : h.split("\n")) {
             final String lineText = hline;
             LinearLayout fg = new LinearLayout(this); fg.setOrientation(LinearLayout.VERTICAL);
-            fg.setBackgroundColor(bg);
+            fg.setBackground(round(dark ? 0xFF161E29 : 0xFFF2F6FA, 12));
             TextView v = tv(cleanTitle(hline), 15, ink, false);
             v.setMaxLines(2); v.setEllipsize(TextUtils.TruncateAt.END);
             v.setPadding(dp(4), dp(12), dp(4), dp(12));
@@ -580,6 +746,14 @@ public class MainActivity extends Activity {
         g2.addView(settingRow(t("语言", "Language"), en ? "English" : "中文", v -> {
             en = !en; sp.edit().putBoolean("en", en).apply(); rebuild();
         }));
+        g2.addView(divider());
+        View motionRow = settingRow(t("动效", "Motion"), motionLabel(), v -> {
+            sp.edit().putBoolean("motion", !sp.getBoolean("motion", true)).apply();
+            if (motionValue != null) motionValue.setText(motionLabel());
+            if (ambient != null) { if (motionOn()) ambient.start(); else ambient.stop(); }
+        });
+        motionValue = (TextView) ((LinearLayout) motionRow).getChildAt(1);
+        g2.addView(motionRow);
         col.addView(g2, lp(-1, -2, 8));
 
         col.addView(groupLabel(t("关于", "About")), lp(-1, -2, 22));
@@ -588,11 +762,14 @@ public class MainActivity extends Activity {
         col.addView(g3, lp(-1, -2, 8));
         return shell;
     }
+    String motionLabel() {
+        if (systemMotionOff()) return t("系统已关", "Off in system");
+        return sp.getBoolean("motion", true) ? t("开", "On") : t("关", "Off");
+    }
     TextView groupLabel(String s) { return tv(s, 13, sub, true); }
     LinearLayout groupCard() {
         LinearLayout c = new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable g = round(card, 16); g.setStroke(dp(1), line);
-        c.setBackground(g); c.setPadding(dp(16), dp(2), dp(16), dp(2));
+        c.setBackground(glassBg(16)); c.setPadding(dp(16), dp(2), dp(16), dp(2));
         return c;
     }
     View divider() {
@@ -602,7 +779,7 @@ public class MainActivity extends Activity {
     View settingRow(String label, String value, View.OnClickListener click) {
         LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL);
         r.setMinimumHeight(dp(56)); r.setPadding(dp(4), 0, dp(4), 0);
-        if (click != null) { r.setClickable(true); r.setBackground(pressBg(card, 10)); r.setOnClickListener(click); }
+        if (click != null) { r.setClickable(true); r.setBackground(pressBg(card, 10)); r.setOnClickListener(click); addPressScale(r); }
         r.addView(tv(label, 16, ink, false), new LinearLayout.LayoutParams(0, -2, 1));
         if (!value.isEmpty()) r.addView(tv(value, 14, sub, false));
         if (click != null) {
@@ -910,6 +1087,17 @@ public class MainActivity extends Activity {
         }
         resultBox.setVisibility(View.VISIBLE);
         setParsePrimary(false);
+        if (parseBtn != null && !parsing) {
+            parseBtn.setText("\u2713 " + t("解析完成", "Parsed"));
+            parseBtn.postDelayed(() -> {
+                if (!parsing) parseBtn.setText(t("解析", "Parse"));
+            }, 1400);
+        }
+        if (motionOn()) {
+            resultBox.setAlpha(0f); resultBox.setTranslationY(dp(12));
+            resultBox.animate().alpha(1f).translationY(0).setDuration(300)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
         String title = cleanTitle(vi.getTitle() != null ? vi.getTitle()
                 : t("无标题", "Untitled"));
         titleView.setText(title);
@@ -989,7 +1177,7 @@ public class MainActivity extends Activity {
         String[] lp2 = label.split(" · ", 2);
         tk.label = lp2[0]; tk.sizeLabel = lp2.length > 1 ? lp2[1] : "";
         tk.client = parseClient;
-        tasks.add(0, tk); addTaskRow(tk); runTask(tk);
+        tasks.add(0, tk); addTaskRow(tk, true); saveQueueOrder(); runTask(tk);
         setStatus("", sub);
     }
     void startDirect(String url) {
@@ -997,12 +1185,23 @@ public class MainActivity extends Activity {
         Task tk = new Task(); tk.id = ++taskSeq;
         tk.title = url.substring(url.lastIndexOf('/') + 1).split("\\?")[0];
         tk.url = url; tk.format = "direct"; tk.label = t("文件", "File");
-        tasks.add(0, tk); addTaskRow(tk); runTask(tk);
+        tasks.add(0, tk); addTaskRow(tk, true); saveQueueOrder(); runTask(tk);
     }
-    void addTaskRow(Task tk) {
+    String taskKey(Task tk) { return tk.url + "|" + tk.label + "|" + tk.title; }
+    /** Queue order is persisted; tasks themselves stay session-scoped. */
+    void saveQueueOrder() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (tasks) {
+            for (Task tk : tasks) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(taskKey(tk));
+            }
+        }
+        sp.edit().putString("queueOrder", sb.toString()).apply();
+    }
+    void addTaskRow(Task tk, boolean atTop) {
         LinearLayout r = new LinearLayout(this); r.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable g = round(card, 16); g.setStroke(dp(1), line);
-        r.setBackground(g); r.setPadding(dp(14), dp(12), dp(14), dp(12));
+        r.setBackground(glassBg(16)); r.setPadding(dp(14), dp(12), dp(14), dp(12));
         LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL);
         TextView tt = tv(cleanTitle(tk.title), 15, ink, true);
         tt.setMaxLines(1); tt.setEllipsize(TextUtils.TruncateAt.END);
@@ -1014,13 +1213,24 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
         bp.leftMargin = dp(8);
         head.addView(badge, bp);
+        TextView handle = tv("\u2807", 18, sub, true);
+        handle.setGravity(Gravity.CENTER);
+        handle.setContentDescription(t("拖动排序", "Drag to reorder"));
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        hp.leftMargin = dp(2);
+        head.addView(handle, hp);
         r.addView(head);
         tk.bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         tk.bar.setMax(1000);
-        tk.bar.getProgressDrawable().setColorFilter(accent, PorterDuff.Mode.SRC_IN);
+        tk.bar.getProgressDrawable().setColorFilter(accentFill, PorterDuff.Mode.SRC_IN);
         r.addView(tk.bar, lp(-1, dp(6), 8));
         LinearLayout br = new LinearLayout(this); br.setGravity(Gravity.CENTER_VERTICAL);
+        tk.rowPct = tv("", 15, accent, true);
+        tk.rowPct.setFontFeatureSettings("tnum");
+        tk.rowPct.setMinWidth(dp(54));
+        br.addView(tk.rowPct, new LinearLayout.LayoutParams(-2, -2));
         tk.rowMeta = tv("", 13, sub, false);
+        tk.rowMeta.setFontFeatureSettings("tnum");
         tk.rowMeta.setMaxLines(1); tk.rowMeta.setEllipsize(TextUtils.TruncateAt.END);
         br.addView(tk.rowMeta, new LinearLayout.LayoutParams(0, -2, 1));
         tk.btn = btn(t("暂停", "Pause"), false);
@@ -1033,9 +1243,94 @@ public class MainActivity extends Activity {
         FrameLayout wrap = swipeWrap(r);
         tk.rowWrap = wrap;
         attachSwipeLeft(r, wrap, () -> deleteTask(tk));
-        queueBox.addView(wrap, 0, lp(-1, -2, 8));
+        attachDragHandle(handle, tk);
+        if (atTop) queueBox.addView(wrap, 0, lp(-1, -2, 8));
+        else queueBox.addView(wrap, lp(-1, -2, 8));
+        if (atTop && motionOn()) {
+            wrap.setAlpha(0f); wrap.setTranslationY(dp(12));
+            wrap.animate().alpha(1f).translationY(0).setDuration(300)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
         refreshQueueHead();
         refreshRow(tk);
+    }
+    /**
+     * Queue reorder by the handle only, so it never fights swipe-left
+     * delete or swipe-right back. Neighbours yield as the row passes
+     * half their height; release settles with no bounce. Reordering a
+     * running task only moves its row — the download is untouched.
+     */
+    void attachDragHandle(View handle, Task tk) {
+        final float[] downY = new float[1];
+        final int[] startIdx = new int[1];
+        final int[] targetIdx = new int[1];
+        final int[] activePointer = new int[]{-1};
+        handle.setOnTouchListener((v, e) -> {
+            if (queueBox == null || tk.rowWrap == null) return false;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    activePointer[0] = e.getPointerId(0);
+                    downY[0] = e.getRawY();
+                    synchronized (tasks) { startIdx[0] = tasks.indexOf(tk); }
+                    targetIdx[0] = startIdx[0];
+                    if (v.getParent() != null)
+                        v.getParent().requestDisallowInterceptTouchEvent(true);
+                    tk.rowWrap.setElevation(dp(6));
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    if (e.getPointerId(0) != activePointer[0]) return true;
+                    float dy = e.getRawY() - downY[0];
+                    int step = tk.rowWrap.getHeight() + dp(8);
+                    int count;
+                    synchronized (tasks) { count = tasks.size(); }
+                    targetIdx[0] = MotionLogic.dragTargetIndex(startIdx[0], dy, step, count);
+                    tk.rowWrap.setTranslationY(dy);
+                    for (int i = 0; i < queueBox.getChildCount(); i++) {
+                        View child = queueBox.getChildAt(i);
+                        if (child == tk.rowWrap) continue;
+                        float shift = 0;
+                        if (startIdx[0] < targetIdx[0] && i > startIdx[0] && i <= targetIdx[0])
+                            shift = -step;
+                        else if (startIdx[0] > targetIdx[0] && i < startIdx[0] && i >= targetIdx[0])
+                            shift = step;
+                        if (motionOn())
+                            child.animate().translationY(shift).setDuration(200)
+                                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                                    .start();
+                        else child.setTranslationY(shift);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    boolean commit = e.getActionMasked() == MotionEvent.ACTION_UP;
+                    int from = startIdx[0], to = commit ? targetIdx[0] : from;
+                    for (int i = 0; i < queueBox.getChildCount(); i++)
+                        queueBox.getChildAt(i).animate().cancel();
+                    if (from >= 0 && to >= 0 && from != to) {
+                        synchronized (tasks) { MotionLogic.move(tasks, from, to); }
+                        View wrap = tk.rowWrap;
+                        queueBox.removeView(wrap);
+                        queueBox.addView(wrap, to, lp(-1, -2, 8));
+                        saveQueueOrder();
+                        syncService(true);
+                    }
+                    for (int i = 0; i < queueBox.getChildCount(); i++) {
+                        View child = queueBox.getChildAt(i);
+                        if (motionOn())
+                            child.animate().translationY(0).setDuration(220)
+                                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                                    .start();
+                        else child.setTranslationY(0);
+                    }
+                    tk.rowWrap.setElevation(0);
+                    activePointer[0] = -1;
+                    return true;
+                }
+            }
+            return false;
+        });
     }
     void refreshQueueHead() {
         boolean any = !tasks.isEmpty();
@@ -1113,7 +1408,7 @@ public class MainActivity extends Activity {
         if (tk.rowWrap != null && queueBox != null) queueBox.removeView(tk.rowWrap);
         removeHistoryLine(cleanTitle(tk.title) + " · " + tk.label);
         removeHistoryLine(tk.title + " · " + tk.label);
-        refreshQueueHead(); renderHistory(); syncService(true);
+        saveQueueOrder(); refreshQueueHead(); renderHistory(); syncService(true);
         toast(t("已删除记录，文件还在下载目录",
                 "Record deleted. The file is still in Downloads"));
     }
@@ -1225,13 +1520,41 @@ public class MainActivity extends Activity {
             if (tk.bar == null || tk.removed) return;
             boolean active = "running".equals(tk.state) || "queued".equals(tk.state);
             tk.bar.setVisibility(active ? View.VISIBLE : View.GONE);
-            tk.bar.setProgress(tk.pct < 0 ? 0 : (int) (tk.pct * 10));
+            int barVal = tk.pct < 0 ? 0 : (int) (tk.pct * 10);
+            if (motionOn()) tk.bar.setProgress(barVal, true);
+            else tk.bar.setProgress(barVal);
+            // Percent rolls digit by digit on integer change; speed and
+            // remaining time update instantly in tabular figures.
+            int pctInt = MotionLogic.percentInt(tk.pct);
+            if (tk.rowPct != null) {
+                if (!active || pctInt < 0) {
+                    if (tk.pctAnim != null) tk.pctAnim.cancel();
+                    tk.shownPct = pctInt;
+                    tk.rowPct.setText("");
+                } else if (MotionLogic.shouldRollPercent(tk.shownPct, pctInt) && motionOn()) {
+                    if (tk.pctAnim != null) tk.pctAnim.cancel();
+                    final int from = tk.shownPct, to = pctInt;
+                    tk.pctAnim = ValueAnimator.ofInt(from, to);
+                    tk.pctAnim.setDuration(350);
+                    tk.pctAnim.setInterpolator(
+                            new android.view.animation.DecelerateInterpolator());
+                    tk.pctAnim.addUpdateListener(a -> {
+                        int v = (int) a.getAnimatedValue();
+                        tk.shownPct = v;
+                        if (tk.rowPct != null) tk.rowPct.setText(v + "%  ");
+                    });
+                    tk.pctAnim.start();
+                } else {
+                    tk.shownPct = pctInt;
+                    tk.rowPct.setText(pctInt + "%  ");
+                }
+            }
             String s;
             switch (tk.state) {
                 case "running": s = (tk.pct < 0 ? t("下载中…", "Downloading…")
-                        : String.format("%.1f%%", tk.pct))
-                        + (tk.speed.isEmpty() ? "" : " · " + tk.speed)
-                        + (tk.eta > 0 ? " · " + t("剩 ", "") + fmtDur((int) tk.eta) : ""); break;
+                        : (tk.speed.isEmpty() ? "" : tk.speed)
+                        + (tk.eta > 0 ? (tk.speed.isEmpty() ? "" : " · ")
+                                + t("剩 ", "") + fmtDur((int) tk.eta) : "")); break;
                 case "paused": s = t("已暂停", "Paused"); break;
                 case "cancelled": s = t("已取消", "Cancelled"); break;
                 case "done": s = "\u2713 " + t("完成", "Done")
