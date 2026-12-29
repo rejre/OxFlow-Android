@@ -27,7 +27,7 @@ OxFlow 安卓版开源发布。手机上下载视频和声音，装上就能用�
 ## 构建
 
 ```bash
-bash build.sh 1.1.4 15
+bash build.sh 1.1.5 16
 ```
 
 无 Gradle，aapt2 + javac + d8 + apksigner；依赖构建时自动拉取。签名用你自己的 keystore（首次构建自动生成，勿提交进仓）。
