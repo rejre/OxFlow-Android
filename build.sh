@@ -8,8 +8,8 @@ SDK="$TOOLS/android-sdk"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
-VER="${1:-1.1.4}"
-VC="${2:-15}"
+VER="${1:-1.1.5}"
+VC="${2:-16}"
 
 
 # fetch dependency binaries from Maven Central if missing
