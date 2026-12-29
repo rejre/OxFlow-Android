@@ -8,8 +8,8 @@ SDK="$TOOLS/android-sdk"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
-VER="${1:-1.1.2}"
-VC="${2:-13}"
+VER="${1:-1.1.3}"
+VC="${2:-14}"
 
 
 # fetch dependency binaries from Maven Central if missing
@@ -48,7 +48,7 @@ echo "== resources =="
 echo "== compile =="
 CP="build/aar/library/classes.jar:build/aar/ffmpeg/classes.jar:build/aar/common/classes.jar:deps/kotlin-stdlib-1.7.22.jar:deps/jackson-databind-2.11.1.jar:deps/jackson-core-2.11.1.jar:deps/jackson-annotations-2.11.1.jar:deps/commons-io-2.5.jar:deps/commons-compress-1.12.jar"
 javac -source 8 -target 8 -cp "$ANDROID_JAR:$CP" -encoding UTF-8 \
-  -d build/classes $(find build/gen -name '*.java') app/src/com/oxflow/android/MainActivity.java app/src/com/oxflow/android/DownloadService.java
+  -d build/classes $(find build/gen -name '*.java') app/src/com/oxflow/android/MainActivity.java app/src/com/oxflow/android/DownloadService.java app/src/com/oxflow/android/MotionLogic.java
 
 echo "== dex =="
 "$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output build/dex \
